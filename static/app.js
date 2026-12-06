@@ -1,16 +1,46 @@
-/* Crafty Neko Frontend — Zero-build vanilla JS with 2FA, Command Palette, MOTD Designer, Worlds, Schedules, Metrics & Webhooks */
+/* Sanourah Frontend — Zero-build vanilla JS with 2FA, Command Palette, Multi-Game Hosting, Worlds, Schedules, Metrics & Webhooks */
+
+(function migrateLegacyLocalStorage() {
+  const keys = [
+    "theme",
+    "last_server_theme",
+    "server_theme_ts",
+    "cat",
+    "last_server_cat",
+    "server_cat_ts",
+    "pets",
+    "srv_view",
+    "browse_view",
+    "last_active_ts",
+  ];
+  try {
+    for (const k of keys) {
+      const oldK = `crafty_neko_${k}`;
+      const newK = `sanourah_${k}`;
+      const oldVal = localStorage.getItem(oldK);
+      if (oldVal !== null && localStorage.getItem(newK) === null) {
+        localStorage.setItem(newK, oldVal);
+      }
+    }
+  } catch {}
+})();
 
 const state = {
   user: null,
   role: "admin",
-  panelName: "Crafty Neko",
-  panelVersion: "0.99",
+  panelName: "Sanourah",
+  panelVersion: "1.09",
   channel: "stable",
   activePort: 8080,
   totpEnabled: false,
   setupRequired: false,
   stats: null,
   servers: [],
+  gamesCatalog: [],
+  cgroupsAvailable: false,
+  templates: [],
+  createGameFilter: "",
+  createGameCat: "all",
   currentServerId: null,
   currentTab: "console",
   createGame: "",
@@ -38,15 +68,14 @@ const state = {
   _cfReqSeq: 0,
   _addonReqSeq: 0,
   _modalReqSeq: 0,
-  theme: localStorage.getItem("crafty_neko_theme") || "dark",
-  catAesthetics: localStorage.getItem("crafty_neko_cat") || "off",
-  srvViewMode: localStorage.getItem("crafty_neko_srv_view") || "cards",
-  browseView: localStorage.getItem("crafty_neko_browse_view") || "grid",
+  theme: localStorage.getItem("sanourah_theme") || "dark",
+  catAesthetics: localStorage.getItem("sanourah_cat") || "off",
+  srvViewMode: localStorage.getItem("sanourah_srv_view") || "cards",
+  browseView: localStorage.getItem("sanourah_browse_view") || "grid",
   perfChartOpen: false,
   perfChartMode: "both",
   tunLogSource: "all",
   mrModalProject: null,
-  mrModalVersions: [],
   rawPropsMode: false,
   propsCat: "all",
   _origLoadedProps: {},
@@ -208,9 +237,36 @@ function toast(msg, kind = "ok") {
 }
 
 async function api(url, opts = {}) {
-  const res = await fetch(url, opts);
+  const fetchOpts = { ...opts };
+  const noTimeout = Boolean(fetchOpts.noTimeout);
+  const timeoutMs = Number(fetchOpts.timeoutMs || 30000);
+  delete fetchOpts.noTimeout;
+  delete fetchOpts.timeoutMs;
+  let timer = null;
+  if (!noTimeout && !fetchOpts.signal && typeof AbortController !== "undefined") {
+    const ctrl = new AbortController();
+    fetchOpts.signal = ctrl.signal;
+    timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  }
+  let res;
+  try {
+    res = await fetch(url, fetchOpts);
+  } catch (err) {
+    if (timer) clearTimeout(timer);
+    if (err?.name === "AbortError") throw new Error("Request timed out");
+    throw err;
+  }
+  if (timer) clearTimeout(timer);
   const ct = res.headers.get("content-type") || "";
-  const data = ct.includes("application/json") ? await res.json() : await res.text();
+  const rawText = await res.text();
+  let data = rawText;
+  if (ct.includes("application/json")) {
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      data = { error: rawText || `Invalid JSON response (${res.status})` };
+    }
+  }
   if (!res.ok) {
     if (res.status === 401 && !url.startsWith("/api/auth/")) {
       stopPolling();
@@ -220,7 +276,7 @@ async function api(url, opts = {}) {
       try { localStorage.removeItem(IDLE_STORAGE_KEY); } catch {}
       showAuth(false);
     }
-    const err = new Error(data?.error || data || `Request failed (${res.status})`);
+    const err = new Error(data?.error || (typeof data === "string" && data) || `Request failed (${res.status})`);
     err.status = res.status;
     err.data = data;
     throw err;
@@ -381,7 +437,7 @@ function applyTheme(theme, persist = true) {
   state.theme = t;
   document.documentElement.setAttribute("data-theme", t);
   if (persist) {
-    try { localStorage.setItem("crafty_neko_theme", t); } catch {}
+    try { localStorage.setItem("sanourah_theme", t); } catch {}
   }
   if ($("theme-select")) $("theme-select").value = t;
   if ($("set-default-theme")) $("set-default-theme").value = t;
@@ -391,7 +447,7 @@ function saveThemePreference(nextTheme, showToast = false) {
   const raw = String(nextTheme || "dark").trim().toLowerCase();
   const next = ALLOWED_THEMES.includes(raw) ? raw : "dark";
   applyTheme(next);
-  try { localStorage.setItem("crafty_neko_last_server_theme", next); } catch {}
+  try { localStorage.setItem("sanourah_last_server_theme", next); } catch {}
   if (state.user && state.role === "admin") {
     _themeSaveInFlight++;
     api("/api/settings", {
@@ -400,7 +456,7 @@ function saveThemePreference(nextTheme, showToast = false) {
       body: JSON.stringify({ default_theme: next }),
     }).then((res) => {
       if (res?.theme_updated_at) {
-        try { localStorage.setItem("crafty_neko_server_theme_ts", String(res.theme_updated_at)); } catch {}
+        try { localStorage.setItem("sanourah_server_theme_ts", String(res.theme_updated_at)); } catch {}
       }
       if (showToast) toast(`Default color theme set to ${next}`);
     }).catch((err) => {
@@ -411,7 +467,7 @@ function saveThemePreference(nextTheme, showToast = false) {
   }
 }
 
-const _savedTheme = localStorage.getItem("crafty_neko_theme");
+const _savedTheme = localStorage.getItem("sanourah_theme");
 applyTheme(_savedTheme || "dark", Boolean(_savedTheme));
 $("theme-select").addEventListener("change", (e) => saveThemePreference(e.target.value, false));
 
@@ -432,7 +488,7 @@ function syncNekoMascotMood() {
   else moodEl.textContent = "Loafing peacefully...";
   if (subEl) {
     let pets = 0;
-    try { pets = parseInt(localStorage.getItem("crafty_neko_pets") || "0", 10) || 0; } catch {}
+    try { pets = parseInt(localStorage.getItem("sanourah_pets") || "0", 10) || 0; } catch {}
     subEl.textContent = pets > 0 ? `Petted ${pets}x 🐾` : "Click to pet 🐾";
   }
 }
@@ -443,7 +499,7 @@ function applyCatAesthetics(mode, persist = true) {
   state.catAesthetics = m;
   document.documentElement.setAttribute("data-cat", m);
   if (persist) {
-    try { localStorage.setItem("crafty_neko_cat", m); } catch {}
+    try { localStorage.setItem("sanourah_cat", m); } catch {}
   }
   if ($("set-cat-aesthetics")) $("set-cat-aesthetics").value = m;
   syncNekoMascotMood();
@@ -457,8 +513,8 @@ function petNekoMascot() {
   if (!box) return;
   let pets = 0;
   try {
-    pets = (parseInt(localStorage.getItem("crafty_neko_pets") || "0", 10) || 0) + 1;
-    localStorage.setItem("crafty_neko_pets", String(pets));
+    pets = (parseInt(localStorage.getItem("sanourah_pets") || "0", 10) || 0) + 1;
+    localStorage.setItem("sanourah_pets", String(pets));
   } catch { pets = 1; }
   box.classList.remove("petted");
   void box.offsetWidth;
@@ -479,7 +535,7 @@ function saveCatPreference(nextMode, showToast = false) {
   const raw = String(nextMode || "off").trim().toLowerCase();
   const next = CAT_AESTHETIC_MODES.includes(raw) ? raw : "off";
   applyCatAesthetics(next);
-  try { localStorage.setItem("crafty_neko_last_server_cat", next); } catch {}
+  try { localStorage.setItem("sanourah_last_server_cat", next); } catch {}
   if (state.user && state.role === "admin") {
     _catSaveInFlight++;
     api("/api/settings", {
@@ -488,7 +544,7 @@ function saveCatPreference(nextMode, showToast = false) {
       body: JSON.stringify({ cat_aesthetics: next }),
     }).then((res) => {
       if (res?.cat_updated_at) {
-        try { localStorage.setItem("crafty_neko_server_cat_ts", String(res.cat_updated_at)); } catch {}
+        try { localStorage.setItem("sanourah_server_cat_ts", String(res.cat_updated_at)); } catch {}
       }
       if (showToast) toast(`Cat Aesthetics: ${next}`);
     }).catch((err) => {
@@ -507,7 +563,7 @@ function cycleCatAesthetics() {
   saveCatPreference(next, true);
 }
 
-const _savedCat = localStorage.getItem("crafty_neko_cat");
+const _savedCat = localStorage.getItem("sanourah_cat");
 applyCatAesthetics(_savedCat || "off", Boolean(_savedCat));
 
 if ($("neko-mascot-box")) {
@@ -537,16 +593,17 @@ document.addEventListener("pointerdown", (e) => {
 function syncPanelBranding(meta) {
   if (!meta) return;
   const hasDynamicBrand = Boolean(meta.panel_name || meta.panel_version);
-  const brand = String(meta.panel_name || state.panelName || "Crafty Neko").trim() || "Crafty Neko";
+  const brand = String(meta.panel_name || state.panelName || "Sanourah").trim() || "Sanourah";
   const rawVer = hasDynamicBrand ? (meta.panel_version || meta.version) : "";
-  const ver = String(rawVer || state.panelVersion || "0.99").trim() || "0.99";
+  const ver = String(rawVer || state.panelVersion || "1.09").trim() || "1.19";
   const isBeta = (meta.channel || state.channel) === "beta";
   if (meta.channel) state.channel = meta.channel;
+  if (meta.active_port) state.activePort = meta.active_port;
   state.panelName = brand;
   state.panelVersion = ver;
   document.title = isBeta
-    ? `${brand} BETA — Minecraft Server Hosting`
-    : `${brand} — Minecraft Server Hosting`;
+    ? `${brand} BETA — Game Server Hosting`
+    : `${brand} — Game Server Hosting`;
   document.querySelectorAll("[data-brand-name]").forEach((el) => {
     el.textContent = brand;
   });
@@ -556,33 +613,84 @@ function syncPanelBranding(meta) {
   if ($("about-disp-version")) {
     $("about-disp-version").textContent = isBeta ? `${brand} v${ver} Beta` : `${brand} v${ver}`;
   }
+  if ($("beta-host-sub")) {
+    $("beta-host-sub").textContent = `v${ver} Beta • Port ${state.activePort || 8080}`;
+  }
   const srvTheme = String(meta.default_theme || "").trim();
   if (srvTheme && _themeSaveInFlight === 0) {
-    const prevSrvTheme = localStorage.getItem("crafty_neko_last_server_theme") || "";
+    const prevSrvTheme = localStorage.getItem("sanourah_last_server_theme") || "";
     const srvThemeTs = String(meta.theme_updated_at || "");
-    const seenTs = localStorage.getItem("crafty_neko_server_theme_ts") || "";
-    if ((srvThemeTs && seenTs !== srvThemeTs) || (prevSrvTheme && prevSrvTheme !== srvTheme) || !localStorage.getItem("crafty_neko_theme")) {
+    const seenTs = localStorage.getItem("sanourah_server_theme_ts") || "";
+    if ((srvThemeTs && seenTs !== srvThemeTs) || (prevSrvTheme && prevSrvTheme !== srvTheme) || !localStorage.getItem("sanourah_theme")) {
       applyTheme(srvTheme);
     }
     try {
-      localStorage.setItem("crafty_neko_last_server_theme", srvTheme);
-      if (srvThemeTs) localStorage.setItem("crafty_neko_server_theme_ts", srvThemeTs);
+      localStorage.setItem("sanourah_last_server_theme", srvTheme);
+      if (srvThemeTs) localStorage.setItem("sanourah_server_theme_ts", srvThemeTs);
     } catch {}
   }
   const srvCat = String(meta.cat_aesthetics || "").trim();
   if (srvCat && _catSaveInFlight === 0) {
-    const prevSrvCat = localStorage.getItem("crafty_neko_last_server_cat") || "";
+    const prevSrvCat = localStorage.getItem("sanourah_last_server_cat") || "";
     const srvCatTs = String(meta.cat_updated_at || "");
-    const seenCatTs = localStorage.getItem("crafty_neko_server_cat_ts") || "";
-    if ((srvCatTs && seenCatTs !== srvCatTs) || (prevSrvCat && prevSrvCat !== srvCat) || !localStorage.getItem("crafty_neko_cat")) {
+    const seenCatTs = localStorage.getItem("sanourah_server_cat_ts") || "";
+    if ((srvCatTs && seenCatTs !== srvCatTs) || (prevSrvCat && prevSrvCat !== srvCat) || !localStorage.getItem("sanourah_cat")) {
       applyCatAesthetics(srvCat);
     }
     try {
-      localStorage.setItem("crafty_neko_last_server_cat", srvCat);
-      if (srvCatTs) localStorage.setItem("crafty_neko_server_cat_ts", srvCatTs);
+      localStorage.setItem("sanourah_last_server_cat", srvCat);
+      if (srvCatTs) localStorage.setItem("sanourah_server_cat_ts", srvCatTs);
     } catch {}
   }
 }
+
+function gameMeta(srv) {
+  const sw = String(srv?.software || "").toLowerCase();
+  const gid = String(srv?.game_id || "").toLowerCase();
+  return (
+    state.gamesCatalog.find((g) => g.id === gid) ||
+    state.gamesCatalog.find((g) => Array.isArray(g.software_ids) && g.software_ids.includes(sw)) ||
+    null
+  );
+}
+
+function gameCaps(srv) {
+  const m = gameMeta(srv);
+  if (m && m.capabilities) return m.capabilities;
+  const sw = String(srv?.software || "").toLowerCase();
+  const isPal = sw === "palworld";
+  return {
+    console_transport: isPal ? "rest" : "stdin",
+    supports_addons: sw !== "vanilla" && sw !== "bedrock",
+    supports_worlds: true,
+    supports_properties: true,
+    supports_players: true,
+    supports_updates: isPal,
+    supports_motd: !isPal && sw !== "factorio" && sw !== "terraria" && sw !== "tshock" && sw !== "rust" && sw !== "hytale" && sw !== "cs2" && sw !== "stardew",
+    supports_modpack_updater: sw === "fabric" || sw === "neoforge" || sw === "forge",
+  };
+}
+
+async function loadGamesCatalog() {
+  try {
+    const res = await api("/api/games/catalog");
+    state.gamesCatalog = res.games || [];
+    state.cgroupsAvailable = Boolean(res.cgroups_available);
+  } catch {}
+}
+
+async function loadTemplates() {
+  try {
+    const res = await api("/api/templates");
+    state.templates = res.templates || [];
+  } catch {}
+}
+
+document.querySelectorAll(".modal").forEach((m) => {
+  m.addEventListener("click", (e) => {
+    if (e.target === m) m.classList.add("hidden");
+  });
+});
 
 // ---- Mobile Navigation Drawer ----
 function closeMobileDrawer() {
@@ -611,11 +719,11 @@ function showAuth(setupRequired) {
   $("auth-totp-code").value = "";
   if (setupRequired) {
     $("auth-title").textContent = "Create Admin Account";
-    $("auth-subtitle").textContent = `First-time setup — create your admin login for ${state.panelName || "Crafty Neko"}.`;
+    $("auth-subtitle").textContent = `First-time setup — create your admin login for ${state.panelName || "Sanourah"}.`;
     $("auth-submit").textContent = "Create Account & Enter";
   } else {
     $("auth-title").textContent = "Sign In";
-    $("auth-subtitle").textContent = "Log in to manage your Minecraft servers.";
+    $("auth-subtitle").textContent = "Log in to manage your game servers.";
     $("auth-submit").textContent = "Sign In";
   }
 }
@@ -635,7 +743,7 @@ function applyRoleVisibility() {
 }
 
 const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
-const IDLE_STORAGE_KEY = "crafty_neko_last_active";
+const IDLE_STORAGE_KEY = "sanourah_last_active";
 let _idleTimer = null;
 let _lastActivityWrite = 0;
 let _lastPingSent = 0;
@@ -727,13 +835,13 @@ async function bootstrap() {
   try {
     const auth = await api("/api/auth/status");
     syncPanelBranding(auth);
-    if (!localStorage.getItem("crafty_neko_theme") && auth.default_theme) {
+    if (!localStorage.getItem("sanourah_theme") && auth.default_theme) {
       applyTheme(auth.default_theme);
     }
-    if (!localStorage.getItem("crafty_neko_cat") && auth.cat_aesthetics) {
+    if (!localStorage.getItem("sanourah_cat") && auth.cat_aesthetics) {
       applyCatAesthetics(auth.cat_aesthetics);
     }
-    if (!localStorage.getItem("crafty_neko_browse_view") && auth.default_browse_view) {
+    if (!localStorage.getItem("sanourah_browse_view") && auth.default_browse_view) {
       setBrowseView(auth.default_browse_view, false);
     } else {
       syncBrowseViewButtons();
@@ -1163,6 +1271,7 @@ async function refreshAll() {
   state._refreshInFlight = true;
   try {
     const [stats, srvRes] = await Promise.all([api("/api/system/stats"), api("/api/servers")]);
+    if (!state.gamesCatalog.length) loadGamesCatalog();
     state.stats = stats;
     syncPanelBranding(stats);
     state.servers = srvRes.servers || [];
@@ -1337,13 +1446,13 @@ function syncSrvViewButtons() {
 }
 $("srv-view-cards-btn").addEventListener("click", () => {
   state.srvViewMode = "cards";
-  localStorage.setItem("crafty_neko_srv_view", "cards");
+  localStorage.setItem("sanourah_srv_view", "cards");
   syncSrvViewButtons();
   renderServersGrid(true);
 });
 $("srv-view-detailed-btn").addEventListener("click", () => {
   state.srvViewMode = "detailed";
-  localStorage.setItem("crafty_neko_srv_view", "detailed");
+  localStorage.setItem("sanourah_srv_view", "detailed");
   syncSrvViewButtons();
   renderServersGrid(true);
 });
@@ -1571,11 +1680,17 @@ function firstVisibleServerTab() {
 
 async function openServer(id) {
   state.currentServerId = id;
-  state._lastAddonItems = [];
   $("addon-updates-banner")?.classList.add("hidden");
-  ["addon-query", "addon-ptype", "installed-addons-filter", "console-filter-input", "props-search-input", "files-filter-input"].forEach((fid) => {
-    if ($(fid)) $(fid).value = "";
-  });
+  if ($("addon-updates-banner")) $("addon-updates-banner").innerHTML = "";
+  if ($("addon-query")) $("addon-query").value = "";
+  if ($("installed-addons-filter")) $("installed-addons-filter").value = "";
+  if ($("props-search-input")) $("props-search-input").value = "";
+  if ($("alog-search-input")) $("alog-search-input").value = "";
+  if ($("alog-level-select")) $("alog-level-select").value = "";
+  if ($("alog-search-results")) {
+    $("alog-search-results").classList.add("hidden");
+    $("alog-search-results").innerHTML = "";
+  }
   switchView("server-detail");
   const srv = state.servers.find((s) => s.id === id) || (await api(`/api/servers/${encodeURIComponent(id)}`)).server;
   renderServerHero(srv);
@@ -1622,8 +1737,81 @@ async function loadMcVersions(software, selectId = "cs-version", hintId = "cs-ja
 }
 
 function getSelectedCreateSoftware() {
-  if (state.createGame === "palworld") return "palworld";
-  return document.querySelector('input[name="software"]:checked')?.value || "paper";
+  const g = state.gamesCatalog.find((x) => x.id === state.createGame);
+  if (state.createGame === "minecraft" || !g) {
+    return document.querySelector('input[name="software"]:checked')?.value || "paper";
+  }
+  if (g.variants && g.variants.length > 1) {
+    return document.querySelector('input[name="cs_variant"]:checked')?.value || g.variants[0].id;
+  }
+  return g.variants?.[0]?.id || g.software_ids?.[0] || g.id;
+}
+
+function renderTemplateSelector() {
+  const wrap = $("cs-template-wrap");
+  const sel = $("cs-template-select");
+  if (!wrap || !sel) return;
+  const list = state.templates || [];
+  wrap.classList.toggle("hidden", !list.length);
+  sel.innerHTML = list.map((t) => `<option value="${esc(t.id)}">${esc(t.name)} (${esc(t.game_id || t.software || "")})</option>`).join("");
+}
+
+function renderCreateGameCatalog() {
+  const grid = $("cs-game-grid");
+  const catsEl = $("cs-game-cats");
+  if (!grid) return;
+  const catalog = state.gamesCatalog || [];
+  if (!catalog.length) {
+    grid.innerHTML = `<p class="muted sm-text">Loading game catalog...</p>`;
+    return;
+  }
+  const cats = ["all", ...Array.from(new Set(catalog.map((g) => g.category).filter(Boolean)))];
+  if (catsEl) {
+    catsEl.innerHTML = cats
+      .map((c) => `<button type="button" class="chip ${state.createGameCat === c ? "active" : ""}" data-cs-cat="${esc(c)}">${esc(c === "all" ? "All Games" : c)}</button>`)
+      .join("");
+    catsEl.querySelectorAll("[data-cs-cat]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        state.createGameCat = btn.dataset.csCat || "all";
+        renderCreateGameCatalog();
+      })
+    );
+  }
+  const q = (state.createGameFilter || "").trim().toLowerCase();
+  const filtered = catalog.filter((g) => {
+    if (state.createGameCat !== "all" && g.category !== state.createGameCat) return false;
+    if (q) {
+      const hay = `${g.name} ${g.id} ${g.category} ${g.tagline} ${(g.software_ids || []).join(" ")}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  if (!filtered.length) {
+    grid.innerHTML = `<p class="muted sm-text">No games matched your filter.</p>`;
+    return;
+  }
+  grid.innerHTML = filtered
+    .map((g) => {
+      const pf = g.preflight || { can_install: true, blockers: [], warnings: [] };
+      const pfCls = !pf.can_install ? "offline" : pf.warnings?.length ? "starting" : "online";
+      const pfTxt = !pf.can_install ? "Missing Prereqs" : pf.warnings?.length ? "Check Notes" : "Ready";
+      return `<button type="button" class="sw-option game-choice-card" data-cs-game-pick="${esc(g.id)}">
+        <div class="game-choice-head">
+          <strong>${esc(g.name)}</strong>
+          <span class="badge ${pfCls}">${esc(pfTxt)}</span>
+        </div>
+        <small>${esc(g.tagline || "")}</small>
+        <div class="game-choice-meta">
+          <span class="badge neutral">${esc(g.category || "Game")}</span>
+          <span class="badge neutral">${esc(g.port_protocol || "TCP")} ${Number(g.default_port || 25565)}</span>
+          <span class="badge neutral">${esc(g.disk_hint || "")}</span>
+        </div>
+      </button>`;
+    })
+    .join("");
+  grid.querySelectorAll("[data-cs-game-pick]").forEach((btn) =>
+    btn.addEventListener("click", () => selectCreateGame(btn.dataset.csGamePick))
+  );
 }
 
 function showCreateStep1() {
@@ -1632,73 +1820,172 @@ function showCreateStep1() {
   if ($("cs-modal-title")) $("cs-modal-title").textContent = "Create Server — Choose Game";
   $("cs-step-game")?.classList.remove("hidden");
   $("create-server-form")?.classList.add("hidden");
+  renderCreateGameCatalog();
+  renderTemplateSelector();
 }
 
-function selectCreateGame(game) {
-  const isPal = game === "palworld";
-  state.createGame = isPal ? "palworld" : "minecraft";
+function selectCreateGame(gameId) {
+  const g = state.gamesCatalog.find((x) => x.id === gameId);
+  state.createGame = gameId || "minecraft";
   $("cs-error")?.classList.add("hidden");
   $("cs-step-game")?.classList.add("hidden");
   $("create-server-form")?.classList.remove("hidden");
-  if ($("cs-modal-title")) {
-    $("cs-modal-title").textContent = isPal ? "Create Palworld Server" : "Create Minecraft Server";
+  const gName = g?.name || (gameId === "palworld" ? "Palworld" : "Minecraft");
+  if ($("cs-modal-title")) $("cs-modal-title").textContent = `Create ${gName} Server`;
+  if ($("cs-selected-game-badge")) $("cs-selected-game-badge").textContent = gName;
+  if ($("submit-create-btn")) $("submit-create-btn").textContent = `Create ${gName} Server`;
+  if ($("cs-name")) $("cs-name").placeholder = `${gName} Server`;
+  const proto = g?.port_protocol || "TCP";
+  if ($("cs-port-label")) $("cs-port-label").textContent = `${proto} Game Port (auto-assigned)`;
+
+  const varWrap = $("cs-variant-wrap");
+  const varPicker = $("cs-variant-picker");
+  const isMc = state.createGame === "minecraft";
+  $("cs-mc-sw-wrap")?.classList.toggle("hidden", !isMc);
+  if (!isMc && g?.variants && g.variants.length > 1 && varWrap && varPicker) {
+    varWrap.classList.remove("hidden");
+    varPicker.innerHTML = g.variants
+      .map(
+        (v, idx) =>
+          `<label class="sw-option"><input type="radio" name="cs_variant" value="${esc(v.id)}" ${idx === 0 ? "checked" : ""} /><div><strong>${esc(v.label)}</strong><small>${esc(v.desc || "")}</small></div></label>`
+      )
+      .join("");
+    varPicker.querySelectorAll('input[name="cs_variant"]').forEach((r) =>
+      r.addEventListener("change", () => syncCreateModalForSoftware(r.value))
+    );
+  } else {
+    varWrap?.classList.add("hidden");
   }
-  if ($("cs-selected-game-badge")) {
-    $("cs-selected-game-badge").textContent = isPal ? "Palworld" : "Minecraft";
+
+  const pfBox = $("cs-preflight-box");
+  const submitBtn = $("submit-create-btn");
+  const pf = g?.preflight || { can_install: true, blockers: [], warnings: [] };
+  const lims = g?.limitations || [];
+  if (pfBox) {
+    const msgs = [];
+    if (pf.blockers?.length) msgs.push(...pf.blockers.map((b) => `<strong>Blocker:</strong> ${esc(b)}`));
+    if (pf.warnings?.length) msgs.push(...pf.warnings.map((w) => `<strong>Note:</strong> ${esc(w)}`));
+    if (lims.length) msgs.push(...lims.map((l) => `${esc(l)}`));
+    if (msgs.length) {
+      pfBox.innerHTML = msgs.join("<br />");
+      pfBox.className = `alert ${pf.can_install ? "warn" : "error"}`;
+    } else {
+      pfBox.classList.add("hidden");
+    }
   }
-  if ($("submit-create-btn")) {
-    $("submit-create-btn").textContent = isPal ? "Create Palworld Server" : "Create Minecraft Server";
+  if (submitBtn) submitBtn.disabled = !pf.can_install;
+
+  const extraPortsEl = $("cs-extra-ports");
+  if (extraPortsEl) {
+    if (g?.extra_ports?.length) {
+      const baseP = Number(g.default_port || 25565);
+      extraPortsEl.textContent =
+        "Additional ports: " +
+        g.extra_ports.map((ep) => `${ep.label} (${ep.protocol} ${baseP + Number(ep.offset || 0)})`).join(", ");
+      extraPortsEl.classList.remove("hidden");
+    } else {
+      extraPortsEl.classList.add("hidden");
+    }
   }
-  if ($("cs-name")) {
-    $("cs-name").placeholder = isPal ? "Palworld Island" : "Survival with Friends";
+
+  const extraFieldsEl = $("cs-extra-fields");
+  if (extraFieldsEl) {
+    const fields = g?.extra_fields || [];
+    extraFieldsEl.innerHTML = fields
+      .map((f) => {
+        if (f.type === "select" && Array.isArray(f.options)) {
+          return `<label><span>${esc(f.label)}</span><select data-cs-extra="${esc(f.key)}">${f.options
+            .map((o) => `<option value="${esc(o)}" ${String(o) === String(f.default ?? "") ? "selected" : ""}>${esc(o)}</option>`)
+            .join("")}</select></label>`;
+        }
+        const itype = f.type === "number" ? "number" : f.type === "password" ? "password" : "text";
+        return `<label><span>${esc(f.label)}</span><input data-cs-extra="${esc(f.key)}" type="${itype}" value="${esc(f.default ?? "")}" placeholder="${esc(f.placeholder || "")}" /></label>`;
+      })
+      .join("");
   }
-  if ($("cs-port-label")) {
-    $("cs-port-label").textContent = isPal ? "UDP Game Port (auto-assigned)" : "Server Port (auto-assigned)";
-  }
+
   syncCreateModalForSoftware(getSelectedCreateSoftware());
   $("cs-name")?.focus();
 }
 
 function syncCreateModalForSoftware(sw) {
+  const g = state.gamesCatalog.find((x) => x.id === state.createGame);
+  const isMc = state.createGame === "minecraft" || !g;
   const isPal = sw === "palworld";
-  $("cs-mc-sw-wrap")?.classList.toggle("hidden", isPal);
+  $("cs-mc-sw-wrap")?.classList.toggle("hidden", !isMc);
   const verLbl = $("cs-version-label");
-  if (verLbl) verLbl.textContent = isPal ? "Build Channel" : "Minecraft Version";
+  if (verLbl) verLbl.textContent = isMc ? "Minecraft Version" : "Build / Branch";
   const motdLbl = $("cs-motd-label");
-  if (motdLbl) motdLbl.textContent = isPal ? "Server Description" : "MOTD";
+  if (motdLbl) motdLbl.textContent = isMc ? "MOTD" : "Server Description / Name";
   if ($("cs-motd")) {
-    $("cs-motd").placeholder = isPal ? "Welcome to my Palworld island!" : "Hosted on Crafty Neko";
+    $("cs-motd").placeholder = isMc ? "Hosted on Sanourah" : `Hosted on Sanourah (${g?.name || sw})`;
   }
-  $("cs-online-row")?.classList.toggle("hidden", isPal);
-  $("cs-eula-row")?.classList.toggle("hidden", isPal);
+  $("cs-online-row")?.classList.toggle("hidden", !isMc);
+  const needEula = g ? Boolean(g.requires_eula) : !isPal;
+  $("cs-eula-row")?.classList.toggle("hidden", !needEula);
   if ($("cs-eula")) {
-    $("cs-eula").required = !isPal;
-    if (isPal) $("cs-eula").checked = true;
+    $("cs-eula").required = needEula;
+    if (!needEula) $("cs-eula").checked = true;
   }
   const ramInp = $("cs-ram");
-  if (ramInp) {
-    const cur = parseInt(ramInp.value, 10);
-    const maxRam = parseInt(ramInp.max, 10) || 16384;
-    if (isPal && cur === 4096) {
-      ramInp.value = String(Math.min(8192, maxRam));
-      syncRamLabel("cs-ram", "cs-ram-label");
-    } else if (!isPal && cur === 8192) {
-      ramInp.value = "4096";
-      syncRamLabel("cs-ram", "cs-ram-label");
-    }
+  if (ramInp && g) {
+    const minR = Number(g.min_ram_mb || 1024);
+    const maxR = Math.max(minR, Number(g.max_ram_mb || 16384));
+    const defR = Math.min(maxR, Math.max(minR, Number(g.default_ram_mb || 4096)));
+    ramInp.min = String(minR);
+    ramInp.max = String(maxR);
+    ramInp.value = String(defR);
+    syncRamLabel("cs-ram", "cs-ram-label");
   }
   prefillNextPort("cs-port", sw);
   loadMcVersions(sw, "cs-version", "cs-java-hint");
 }
 
-$("open-create-modal-btn").addEventListener("click", () => {
+$("open-create-modal-btn").addEventListener("click", async () => {
   syncRamLabel("cs-ram", "cs-ram-label");
+  await Promise.all([loadGamesCatalog(), loadTemplates()]);
   showCreateStep1();
   $("create-modal").classList.remove("hidden");
 });
-document.querySelectorAll("[data-cs-game-pick]").forEach((btn) =>
-  btn.addEventListener("click", () => selectCreateGame(btn.dataset.csGamePick))
-);
+$("cs-game-search")?.addEventListener("input", (e) => {
+  state.createGameFilter = e.target.value || "";
+  renderCreateGameCatalog();
+});
+$("cs-template-create-btn")?.addEventListener("click", async () => {
+  const tid = $("cs-template-select")?.value;
+  const name = $("cs-template-name")?.value.trim();
+  if (!tid || !name) return toast("Select a template and enter a server name", "err");
+  const btn = $("cs-template-create-btn");
+  btn.disabled = true;
+  try {
+    const res = await api("/api/templates", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ template_id: tid, name }),
+    });
+    $("create-modal").classList.add("hidden");
+    if ($("cs-template-name")) $("cs-template-name").value = "";
+    toast(`Created '${res.server.name}' from template`);
+    await refreshAll();
+    openServer(res.server.id);
+  } catch (err) {
+    toast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
+$("cs-template-delete-btn")?.addEventListener("click", async () => {
+  const tid = $("cs-template-select")?.value;
+  if (!tid || !confirm("Delete this saved server template?")) return;
+  try {
+    await api(`/api/templates/${encodeURIComponent(tid)}`, { method: "DELETE" });
+    await loadTemplates();
+    renderTemplateSelector();
+    toast("Template deleted");
+  } catch (err) {
+    toast(err.message, "err");
+  }
+});
 $("cs-change-game-btn")?.addEventListener("click", showCreateStep1);
 ["close-create-modal-btn", "cancel-create-btn", "cancel-create-step1-btn"].forEach((id) =>
   $(id)?.addEventListener("click", () => $("create-modal").classList.add("hidden"))
@@ -1734,6 +2021,13 @@ $("create-server-form").addEventListener("submit", async (e) => {
   btn.disabled = true;
   try {
     const chosenSw = getSelectedCreateSoftware();
+    const g = state.gamesCatalog.find((x) => x.id === state.createGame);
+    const needEula = g ? Boolean(g.requires_eula) : chosenSw !== "palworld";
+    const gameConfig = {};
+    document.querySelectorAll("[data-cs-extra]").forEach((el) => {
+      const k = el.dataset.csExtra;
+      if (k) gameConfig[k] = el.value;
+    });
     const res = await api("/api/servers", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1745,18 +2039,15 @@ $("create-server-form").addEventListener("submit", async (e) => {
         memory_mb: parseInt($("cs-ram").value, 10),
         motd: $("cs-motd").value.trim(),
         online_mode: $("cs-online-mode").checked,
-        eula_accepted: chosenSw === "palworld" ? true : $("cs-eula").checked,
+        eula_accepted: needEula ? $("cs-eula").checked : true,
+        game_config: gameConfig,
       }),
     });
     $("create-modal").classList.add("hidden");
     $("create-server-form").reset();
     showCreateStep1();
     syncRamLabel("cs-ram", "cs-ram-label");
-    toast(
-      chosenSw === "palworld"
-        ? "Palworld server created — downloading (~3.5 GB) via DepotDownloader..."
-        : "Server created — installing loader & runtime..."
-    );
+    toast(`Server '${res.server.name}' created — installing runtime & files...`);
     await refreshAll();
     openServer(res.server.id);
   } catch (err) {
@@ -1779,7 +2070,7 @@ function syncBrowseViewButtons() {
 
 function setBrowseView(mode, rerender = true) {
   state.browseView = mode || "grid";
-  localStorage.setItem("crafty_neko_browse_view", state.browseView);
+  localStorage.setItem("sanourah_browse_view", state.browseView);
   syncBrowseViewButtons();
   if (rerender) {
     if (state._lastMrData) renderModrinthResults(state._lastMrData);
@@ -1842,7 +2133,7 @@ function renderCatalogCards(box, items, viewMode, opts = {}) {
         ? `<img class="cover-img" src="${esc(cover)}" alt="" loading="lazy" />`
         : icon
         ? `<img class="blur-bg" src="${esc(icon)}" alt="" loading="lazy" /><img class="center-icon" src="${esc(icon)}" alt="" loading="lazy" />`
-        : `<div class="browse-cover-badge" style="top:42%;left:50%;right:auto;transform:translate(-50%,-50%)">No Image</div>`;
+        : `<div class="browse-cover-badge" style="position:static">No Image</div>`;
       return `
         <div class="pic-card" title="${esc(it.title)}" ${renderCardClickAttrs(it)}>
           ${artHtml}
@@ -2072,16 +2363,15 @@ function populateCurseforgeCategories(classId, selEl) {
 function syncCurseforgeLoaderVisibility(classId) {
   const loaderSel = $("mp-cf-loader");
   if (!loaderSel) return;
-  const supportsLoader = Number(classId) === 4471 || Number(classId) === 6;
-  if (!supportsLoader) loaderSel.value = "";
-  loaderSel.disabled = !supportsLoader;
-  loaderSel.classList.toggle("hidden", !supportsLoader);
+  const show = Number(classId) === 4471 || Number(classId) === 6;
+  loaderSel.classList.toggle("hidden", !show);
+  if (!show) loaderSel.value = "";
 }
 
 async function initCurseforgeDiscover() {
   await ensureCurseforgeTags();
-  syncCurseforgeLoaderVisibility(state.cfClassId);
   populateCurseforgeCategories(state.cfClassId, $("mp-cf-category"));
+  syncCurseforgeLoaderVisibility(state.cfClassId);
   syncBrowseViewButtons();
   if (!state._lastCfData && state.stats?.curseforge_configured) {
     runCurseforgeDiscover(0);
@@ -2093,8 +2383,8 @@ document.querySelectorAll("#cf-type-pills .type-pill").forEach((pill) => {
     document.querySelectorAll("#cf-type-pills .type-pill").forEach((p) => p.classList.remove("active"));
     pill.classList.add("active");
     state.cfClassId = parseInt(pill.dataset.classid, 10) || 4471;
-    syncCurseforgeLoaderVisibility(state.cfClassId);
     populateCurseforgeCategories(state.cfClassId, $("mp-cf-category"));
+    syncCurseforgeLoaderVisibility(state.cfClassId);
     runCurseforgeDiscover(0);
   });
 });
@@ -2198,17 +2488,16 @@ async function openMrVersionModal(cached) {
   const title = cached.title || projectId;
   const projectType = cached.project_type || "mod";
   state.mrModalProject = { source: "modrinth", projectId, title, projectType };
-  state.mrModalVersions = [];
   $("mvm-title").textContent = title;
   $("mvm-deps").classList.add("hidden");
-  $("mvm-direct-dl").href = "#";
+  if ($("mvm-direct-dl")) $("mvm-direct-dl").href = "#";
   populateModalGallery(cached.gallery || (cached.featured_gallery ? [cached.featured_gallery] : []), cached.description || "");
   $("mvm-version").innerHTML = `<option value="">Loading versions...</option>`;
   const srvSel = $("mvm-server");
   const eligible = state.servers.filter((s) => s.install_state === "ready" && s.my_permissions?.can_mods);
   srvSel.innerHTML = eligible.length
     ? eligible.map((s) => `<option value="${esc(s.id)}">${esc(s.name)} (${esc(s.software)} ${esc(s.mc_version)})</option>`).join("")
-    : `<option value="">No eligible servers available</option>`;
+    : `<option value="">No permitted servers ready</option>`;
   if (state.currentServerId && eligible.some((s) => s.id === state.currentServerId)) {
     srvSel.value = state.currentServerId;
   }
@@ -2221,18 +2510,17 @@ async function openMrVersionModal(cached) {
     const data = await api(`/api/modrinth/project/${encodeURIComponent(projectId)}/versions`);
     if (mSeq !== state._modalReqSeq) return;
     const vers = data.versions || [];
-    state.mrModalVersions = vers;
     $("mvm-version").innerHTML = vers.length
       ? vers.map((v) => `<option value="${esc(v.id)}" data-url="${esc(v.url)}">${esc(v.version_number)} (${esc((v.game_versions || []).slice(0, 3).join(", "))} ${esc((v.loaders || []).join("/"))})</option>`).join("")
-      : `<option value="">No versions available</option>`;
-    $("mvm-install-btn").disabled = eligible.length === 0 || vers.length === 0;
+      : `<option value="">No compatible versions found</option>`;
+    $("mvm-install-btn").disabled = eligible.length === 0 || !vers.length;
     const syncDlAndDeps = () => {
       const opt = $("mvm-version").selectedOptions[0];
       $("mvm-direct-dl").href = safeHttpUrl(opt?.dataset?.url) || "#";
       const cur = vers.find((x) => x.id === $("mvm-version").value);
       const reqDeps = (cur?.dependencies || []).filter((d) => d.dependency_type === "required");
       if (reqDeps.length) {
-        $("mvm-deps").textContent = `Requires ${reqDeps.length} required dependency project(s) — ${state.panelName || "Crafty Neko"} will install them automatically when auto-install is checked.`;
+        $("mvm-deps").textContent = `Requires ${reqDeps.length} required dependency project(s) — ${state.panelName || "Sanourah"} will install them automatically when auto-install is checked.`;
         $("mvm-deps").classList.remove("hidden");
       } else {
         $("mvm-deps").classList.add("hidden");
@@ -2243,6 +2531,7 @@ async function openMrVersionModal(cached) {
   } catch (err) {
     if (mSeq !== state._modalReqSeq) return;
     $("mvm-version").innerHTML = `<option value="">Failed to load versions</option>`;
+    $("mvm-install-btn").disabled = true;
     toast(err.message, "err");
   }
 }
@@ -2254,14 +2543,13 @@ async function openCfItemModal(cached) {
   state.mrModalProject = { source: "curseforge", modId, classId, title: cached.name || `CurseForge #${modId}` };
   $("mvm-title").textContent = state.mrModalProject.title;
   $("mvm-deps").classList.add("hidden");
-  $("mvm-direct-dl").href = "#";
   populateModalGallery(cached.screenshots || [], cached.summary || "");
   $("mvm-version").innerHTML = `<option value="">Loading CurseForge files...</option>`;
   const srvSel = $("mvm-server");
   const eligible = state.servers.filter((s) => s.install_state === "ready" && s.my_permissions?.can_mods);
   srvSel.innerHTML = eligible.length
     ? eligible.map((s) => `<option value="${esc(s.id)}">${esc(s.name)} (${esc(s.software)} ${esc(s.mc_version)})</option>`).join("")
-    : `<option value="">No eligible servers available</option>`;
+    : `<option value="">No permitted servers ready</option>`;
   if (state.currentServerId && eligible.some((s) => s.id === state.currentServerId)) {
     srvSel.value = state.currentServerId;
   }
@@ -2277,8 +2565,8 @@ async function openCfItemModal(cached) {
     const files = data.files || [];
     $("mvm-version").innerHTML = files.length
       ? files.map((f) => `<option value="${esc(f.id)}" data-url="${esc(f.downloadUrl || cached.url || "#")}">${esc(f.displayName || f.fileName)}</option>`).join("")
-      : `<option value="">No downloadable files</option>`;
-    $("mvm-install-btn").disabled = eligible.length === 0 || !installSupported || files.length === 0;
+      : `<option value="">No files found</option>`;
+    $("mvm-install-btn").disabled = eligible.length === 0 || !installSupported || !files.length;
     const syncDl = () => {
       const opt = $("mvm-version").selectedOptions[0];
       $("mvm-direct-dl").href = safeHttpUrl(opt?.dataset?.url) || "#";
@@ -2288,6 +2576,7 @@ async function openCfItemModal(cached) {
   } catch (err) {
     if (mSeq !== state._modalReqSeq) return;
     $("mvm-version").innerHTML = `<option value="">Failed to load files</option>`;
+    $("mvm-install-btn").disabled = true;
     toast(err.message, "err");
   }
 }
@@ -2343,7 +2632,7 @@ async function openPackModal(source, id, title) {
   $("pm-title").textContent = `Install ${title}`;
   $("pm-name").value = String(title || "").slice(0, 48);
   $("pm-version").innerHTML = `<option value="">Loading versions...</option>`;
-  if ($("submit-pack-btn")) $("submit-pack-btn").disabled = true;
+  $("submit-pack-btn").disabled = true;
   syncRamLabel("pm-ram", "pm-ram-label");
   $("pack-modal").classList.remove("hidden");
   prefillNextPort("pm-port");
@@ -2355,7 +2644,7 @@ async function openPackModal(source, id, title) {
       $("pm-version").innerHTML = vers.length
         ? vers.map((v) => `<option value="${esc(v.id)}">${esc(v.version_number)} (${esc((v.game_versions || [])[0] || "")} ${esc((v.loaders || []).join("/"))})</option>`).join("")
         : `<option value="">No versions found</option>`;
-      if ($("submit-pack-btn")) $("submit-pack-btn").disabled = vers.length === 0;
+      $("submit-pack-btn").disabled = vers.length === 0;
     } else {
       const data = await api(`/api/modpacks/curseforge/${encodeURIComponent(id)}/files`);
       if (mSeq !== state._modalReqSeq) return;
@@ -2363,11 +2652,12 @@ async function openPackModal(source, id, title) {
       $("pm-version").innerHTML = files.length
         ? files.map((f) => `<option value="${esc(f.id)}">${esc(f.displayName || f.fileName)}${f.serverPackFileId || f.isServerPack ? " [Server Pack]" : ""}</option>`).join("")
         : `<option value="">No files found</option>`;
-      if ($("submit-pack-btn")) $("submit-pack-btn").disabled = files.length === 0;
+      $("submit-pack-btn").disabled = files.length === 0;
     }
   } catch (err) {
     if (mSeq !== state._modalReqSeq) return;
-    $("pm-version").innerHTML = `<option value="">Failed to load</option>`;
+    $("pm-version").innerHTML = `<option value="">Failed to load versions</option>`;
+    $("submit-pack-btn").disabled = true;
     $("pm-error").textContent = err.message;
     $("pm-error").classList.remove("hidden");
   }
@@ -2587,10 +2877,14 @@ function renderServerHero(srv) {
   $("srv-software-badge").textContent = `${srv.software} ${srv.mc_version}`;
 
   const isPal = srv.software === "palworld";
-  const isUdp = isPal;
+  const meta = gameMeta(srv);
+  const caps = gameCaps(srv);
+  const proto = meta?.port_protocol || (isPal || srv.software === "bedrock" ? "UDP" : "TCP");
+  const isUdp = proto.includes("UDP");
+  $("hytale-auth-btn")?.classList.toggle("hidden", srv.software !== "hytale");
   $("srv-public-addr").textContent = pubAddr || (isUdp ? "Use ZeroTier or playit.gg (UDP)" : "Not exposed yet");
   $("srv-public-addr").dataset.realAddr = pubAddr || "";
-  $("srv-lan-addr").textContent = isUdp ? `${lanIp}:${srv.port} (UDP)` : `${lanIp}:${srv.port}`;
+  $("srv-lan-addr").textContent = isUdp ? `${lanIp}:${srv.port} (${proto})` : `${lanIp}:${srv.port}`;
   $("srv-lan-addr").dataset.copyAddr = `${lanIp}:${srv.port}`;
 
   const qBore = $("srv-quick-bore-btn");
@@ -2645,6 +2939,11 @@ function renderServerHero(srv) {
   if ($("tab-btn-addons")) $("tab-btn-addons").textContent = isPal ? "Mods" : "Mods / Plugins";
   if ($("tab-btn-worlds")) $("tab-btn-worlds").textContent = isPal ? "Saves" : "Worlds";
   if ($("tab-btn-properties")) $("tab-btn-properties").textContent = isPal ? "PalWorldSettings" : "Properties";
+  if ($("alog-subtitle")) {
+    $("alog-subtitle").innerHTML = isPal
+      ? "Inspect or search across <code>Pal/Saved/Logs/Pal.log</code> and rotated <code>*.log</code> archives."
+      : "Inspect or search across <code>latest.log</code> and compressed <code>*.log.gz</code> archives.";
+  }
   renderShortcuts(srv);
 
   const errBanner = $("srv-install-err-banner");
@@ -2675,6 +2974,8 @@ function renderServerHero(srv) {
   $("console-cmd-form").classList.toggle("hidden", !perms.can_console);
   $("console-shortcuts-row").classList.toggle("hidden", !perms.can_console);
   $("crash-reports-card")?.classList.toggle("hidden", !perms.can_console);
+  $("alog-file-select")?.closest(".card")?.classList.toggle("hidden", !perms.can_console);
+  $("backup-upload-input")?.closest("label")?.classList.toggle("hidden", !perms.is_admin);
   renderRecentCommands(srv.id, Boolean(perms.can_console));
   $("tab-btn-console").classList.toggle("hidden", !perms.can_console);
   $("tab-btn-addons").classList.toggle("hidden", !(srv.addons_supported && perms.can_mods));
@@ -2754,7 +3055,7 @@ function selectTab(tab) {
   document.querySelectorAll("#view-server-detail .tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   document.querySelectorAll("#view-server-detail .tab-panel").forEach((p) => p.classList.add("hidden"));
   $(`tab-${tab}`).classList.remove("hidden");
-  if (tab === "console") loadCrashReports();
+  if (tab === "console") { loadCrashReports(); loadArchivedLogsList(); }
   if (tab === "addons") initServerAddonsTab();
   if (tab === "worlds") loadWorldsTab();
   if (tab === "properties") { loadProperties(); loadQuickConfigs(); }
@@ -2800,7 +3101,7 @@ function renderShortcuts(srv = null) {
 function getRecentCommands(sid) {
   if (!sid) return [];
   try {
-    const raw = JSON.parse(localStorage.getItem(`crafty_neko_recent_cmds:${sid}`) || "[]");
+    const raw = JSON.parse(localStorage.getItem(`sanourah_recent_cmds:${sid}`) || "[]");
     return Array.isArray(raw) ? raw.filter((x) => typeof x === "string" && x.trim()) : [];
   } catch {
     return [];
@@ -2813,13 +3114,13 @@ function recordRecentCommand(sid, cmd) {
   const list = getRecentCommands(sid).filter((x) => x !== clean);
   list.unshift(clean);
   if (list.length > 12) list.length = 12;
-  try { localStorage.setItem(`crafty_neko_recent_cmds:${sid}`, JSON.stringify(list)); } catch {}
+  try { localStorage.setItem(`sanourah_recent_cmds:${sid}`, JSON.stringify(list)); } catch {}
   if (state.currentServerId === sid) renderRecentCommands(sid);
 }
 
 function clearRecentCommands(sid) {
   if (!sid) return;
-  try { localStorage.removeItem(`crafty_neko_recent_cmds:${sid}`); } catch {}
+  try { localStorage.removeItem(`sanourah_recent_cmds:${sid}`); } catch {}
   if (state.currentServerId === sid) renderRecentCommands(sid);
 }
 
@@ -2911,7 +3212,7 @@ function makeConsoleDiv(line) {
   else if (plain.startsWith("[ZeroTier]")) div.classList.add("src-zt");
   else if (plain.startsWith("[playit.gg]")) div.classList.add("src-playit");
   else if (plain.startsWith("> ")) div.classList.add("cmd");
-  else if (plain.includes("[Crafty Neko]")) div.classList.add("cp");
+  else if (plain.includes("[Sanourah]") || plain.includes("[Crafty Neko]")) div.classList.add("cp");
   if (plain.includes("ERROR") || plain.includes("FATAL") || plain.includes("Exception")) div.classList.add("err");
   else if (plain.includes("WARN")) div.classList.add("warn");
   div.innerHTML = ansiToSafeHtml(line);
@@ -2977,7 +3278,7 @@ async function shareLogToMclogs(crashReportName = "") {
     });
     if (res.url) {
       copyToClipboard(res.url, `Uploaded! Copied link: ${res.url}`);
-      appendConsoleLine($("srv-console-output"), `[${state.panelName || "Crafty Neko"}] Shared log on mclo.gs: ${res.url}`, true);
+      appendConsoleLine($("srv-console-output"), `[${state.panelName || "Sanourah"}] Shared log on mclo.gs: ${res.url}`, true);
     }
   } catch (err) { toast(err.message, "err"); }
 }
@@ -2991,15 +3292,14 @@ async function loadCrashReports() {
     if (state.currentServerId !== sid) return;
     const reports = data.reports || [];
     $("crash-reports-count").textContent = String(reports.length);
+    const srv = state.servers.find((s) => s.id === sid);
+    const canViewFile = Boolean(srv?.my_permissions?.can_files);
     const list = $("crash-reports-list");
     if (!reports.length) {
-      const curSrvEmpty = state.servers.find((s) => s.id === sid);
-      const crashDir = curSrvEmpty?.software === "palworld" ? "Pal/Saved/Crashes/" : "crash-reports/";
+      const crashDir = srv?.software === "palworld" ? "Pal/Saved/Crashes/" : "crash-reports/";
       list.innerHTML = `<span class="muted sm-text">No crash reports recorded in <code>${crashDir}</code>.</span>`;
       return;
     }
-    const curSrv = state.servers.find((s) => s.id === sid);
-    const canViewFile = Boolean(curSrv?.my_permissions?.can_files);
     list.innerHTML = reports.map((r) => `
       <div class="list-item">
         <div style="min-width:0">
@@ -3015,6 +3315,100 @@ async function loadCrashReports() {
   } catch {}
 }
 $("refresh-crashes-btn").addEventListener("click", loadCrashReports);
+
+async function loadArchivedLogsList() {
+  const sid = state.currentServerId;
+  const sel = $("alog-file-select");
+  const viewer = $("alog-viewer");
+  const resBox = $("alog-search-results");
+  if (!sid || !sel || !viewer) return;
+  resBox.classList.add("hidden");
+  resBox.innerHTML = "";
+  try {
+    const data = await api(`/api/servers/${encodeURIComponent(sid)}/archived-logs`);
+    if (state.currentServerId !== sid) return;
+    const files = data.files || [];
+    if (!files.length) {
+      sel.innerHTML = `<option value="">No log files yet</option>`;
+      $("alog-download-btn").href = "#";
+      viewer.innerHTML = `<div class="muted sm-text">No logs generated yet.</div>`;
+      return;
+    }
+    sel.innerHTML = files.map((f) => `<option value="${esc(f.filename)}">${esc(f.filename)} (${f.size_kb} KB)</option>`).join("");
+    await loadArchivedLogFile(files[0].filename, $("alog-search-input").value.trim(), $("alog-level-select").value);
+  } catch (err) {
+    viewer.innerHTML = `<div class="muted sm-text">${esc(err.message)}</div>`;
+  }
+}
+
+async function loadArchivedLogFile(filename, query = "", level = "") {
+  const sid = state.currentServerId;
+  const viewer = $("alog-viewer");
+  if (!sid || !filename || !viewer) return;
+  $("alog-download-btn").href = `/api/servers/${encodeURIComponent(sid)}/archived-logs/download?file=${encodeURIComponent(filename)}`;
+  viewer.innerHTML = `<div class="muted sm-text">Loading ${esc(filename)}...</div>`;
+  try {
+    const qs = new URLSearchParams({ file: filename, q: query || "", level: level || "", limit: "500", tail: "true" });
+    const data = await api(`/api/servers/${encodeURIComponent(sid)}/archived-logs/view?${qs}`);
+    if (state.currentServerId !== sid) return;
+    viewer.innerHTML = "";
+    const lines = data.lines || [];
+    if (!lines.length) {
+      viewer.innerHTML = `<div class="muted sm-text">No matching lines in ${esc(filename)} (total lines: ${data.total_lines || 0}).</div>`;
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    for (const l of lines) frag.appendChild(makeConsoleDiv(`[${l.line_no}] ${l.text}`));
+    viewer.appendChild(frag);
+    viewer.scrollTop = viewer.scrollHeight;
+  } catch (err) {
+    viewer.innerHTML = `<div class="muted sm-text">${esc(err.message)}</div>`;
+  }
+}
+
+$("alog-file-select").addEventListener("change", () => {
+  const fn = $("alog-file-select").value;
+  if (fn) loadArchivedLogFile(fn, $("alog-search-input").value.trim(), $("alog-level-select").value);
+});
+$("alog-refresh-btn").addEventListener("click", () => {
+  const fn = $("alog-file-select").value;
+  if (fn) loadArchivedLogFile(fn, $("alog-search-input").value.trim(), $("alog-level-select").value);
+  else loadArchivedLogsList();
+});
+$("alog-search-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const sid = state.currentServerId;
+  const q = $("alog-search-input").value.trim();
+  const level = $("alog-level-select").value;
+  const box = $("alog-search-results");
+  const btn = $("alog-search-btn");
+  if (!sid) return;
+  btn.disabled = true;
+  btn.textContent = "Searching...";
+  try {
+    const qs = new URLSearchParams({ q, level, limit: "200" });
+    const data = await api(`/api/servers/${encodeURIComponent(sid)}/archived-logs/search?${qs}`);
+    const matches = data.matches || [];
+    const hdr = `<div class="muted sm-text">Searched ${data.searched_files} log file(s) &bull; ${matches.length} match(es)${data.truncated ? " (truncated at limit)" : ""}.</div>`;
+    if (!matches.length) {
+      box.innerHTML = hdr + `<div class="muted sm-text">No matches found.</div>`;
+    } else {
+      box.innerHTML = hdr + matches.map((m) => `
+        <div class="list-item alog-match" data-action="open-alog" data-file="${esc(m.filename)}" style="cursor:pointer">
+          <div style="min-width:0">
+            <div><strong>${esc(m.filename)}</strong><span class="muted sm-text">:${m.line_no}</span></div>
+            <div class="mono sm-text" style="word-break:break-all">${esc(m.text)}</div>
+          </div>
+        </div>`).join("");
+    }
+    box.classList.remove("hidden");
+  } catch (err) {
+    toast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Search All Logs";
+  }
+});
 
 function setConsoleConnState(ok, label) {
   const dot = $("console-conn-dot");
@@ -3115,7 +3509,7 @@ async function initServerAddonsTab() {
     return;
   }
   await Promise.all([ensureModrinthTags(), ensureCurseforgeTags()]);
-  const isPluginSrv = srv?.software === "paper" || srv?.software === "purpur";
+  const isPluginSrv = srv?.software === "paper" || srv?.software === "purpur" || srv?.software === "velocity";
   const ptype = $("addon-ptype").value || (isPluginSrv ? "plugin" : "mod");
   populateModrinthFiltersForType(ptype, null, "addon-category");
   $("addon-cf-class").value = isPluginSrv ? "5" : "6";
@@ -3138,7 +3532,7 @@ $("src-modrinth-btn").addEventListener("click", () => setAddonSource("modrinth")
 $("src-curseforge-btn").addEventListener("click", () => setAddonSource("curseforge"));
 $("addon-ptype").addEventListener("change", () => {
   const srv = state.servers.find((s) => s.id === state.currentServerId);
-  const isPluginSrv = srv?.software === "paper" || srv?.software === "purpur";
+  const isPluginSrv = srv?.software === "paper" || srv?.software === "purpur" || srv?.software === "velocity";
   const ptype = $("addon-ptype").value || (isPluginSrv ? "plugin" : "mod");
   populateModrinthFiltersForType(ptype, null, "addon-category");
   searchServerAddons(0);
@@ -3171,12 +3565,6 @@ async function searchServerAddons(offset) {
   const reqId = ++state._addonReqSeq;
   const sid = state.currentServerId;
   const srv = state.servers.find((s) => s.id === sid);
-  const isPal = srv?.software === "palworld";
-  if ($("backups-live-desc")) {
-    $("backups-live-desc").innerHTML = isPal
-      ? "Live backups flush via Palworld REST (<code>save</code>) and archive <code>Pal/Saved/</code> (excluding logs &amp; crashes)."
-      : "Live backups automatically flush world chunks (<code>save-off</code> &rarr; <code>save-all</code> &rarr; <code>save-on</code>) and exclude logs &amp; locks.";
-  }
   const q = $("addon-query").value.trim();
   const box = $("addon-search-results");
   const loadMoreBtn = $("addon-load-more-btn");
@@ -3188,7 +3576,7 @@ async function searchServerAddons(offset) {
   }
   try {
     let items = [];
-    const isPluginSrv = srv?.software === "paper" || srv?.software === "purpur";
+    const isPluginSrv = srv?.software === "paper" || srv?.software === "purpur" || srv?.software === "velocity";
     if (state.addonSource === "modrinth") {
       const overrideType = $("addon-ptype").value;
       const ptype = overrideType || (isPluginSrv ? "plugin" : "mod");
@@ -3196,6 +3584,8 @@ async function searchServerAddons(offset) {
         ? "datapack"
         : overrideType === "resourcepack" || overrideType === "shader"
         ? ""
+        : srv?.software === "velocity"
+        ? "velocity"
         : srv?.software === "purpur"
         ? "purpur,paper,spigot,bukkit"
         : srv?.software === "paper"
@@ -3210,7 +3600,7 @@ async function searchServerAddons(offset) {
         categories: $("addon-category").value,
         environment: $("addon-env").value,
         loaders,
-        mc_version: overrideType ? "" : (srv?.mc_version === "custom" ? "" : srv?.mc_version || ""),
+        mc_version: overrideType || srv?.software === "velocity" ? "" : (srv?.mc_version === "custom" ? "" : srv?.mc_version || ""),
         limit: "20",
         offset: String(offset),
       });
@@ -3497,32 +3887,6 @@ $("addon-upload-input").addEventListener("change", async (e) => {
   await loadInstalledAddons();
 });
 
-// ---- Properties (Expanded + Searchable) ----
-const PROP_FIELDS = [
-  ["motd", "MOTD (Server Description)", "text"],
-  ["max-players", "Max Players", "number"],
-  ["gamemode", "Default Gamemode", "select", ["survival", "creative", "adventure", "spectator"]],
-  ["force-gamemode", "Force Gamemode on Join", "select", ["false", "true"]],
-  ["difficulty", "Difficulty", "select", ["peaceful", "easy", "normal", "hard"]],
-  ["hardcore", "Hardcore Mode", "select", ["false", "true"]],
-  ["online-mode", "Online Mode (Mojang Auth)", "select", ["true", "false"]],
-  ["white-list", "Whitelist Enabled", "select", ["false", "true"]],
-  ["enforce-whitelist", "Enforce Whitelist", "select", ["false", "true"]],
-  ["pvp", "PvP Enabled", "select", ["true", "false"]],
-  ["view-distance", "View Distance (Chunks)", "number"],
-  ["simulation-distance", "Simulation Distance", "number"],
-  ["spawn-protection", "Spawn Protection Radius", "number"],
-  ["allow-flight", "Allow Flight (Mods/Elytra)", "select", ["false", "true"]],
-  ["allow-nether", "Allow Nether", "select", ["true", "false"]],
-  ["enable-command-block", "Command Blocks", "select", ["false", "true"]],
-  ["spawn-monsters", "Spawn Monsters", "select", ["true", "false"]],
-  ["spawn-animals", "Spawn Animals", "select", ["true", "false"]],
-  ["level-name", "World Folder Name", "text"],
-  ["level-seed", "World Seed", "text"],
-  ["max-tick-time", "Watchdog Max Tick (ms)", "number"],
-  ["resource-pack", "Resource Pack URL", "text"],
-];
-
 async function uploadPalworldModFiles(fileList) {
   const sid = state.currentServerId;
   if (!sid) return;
@@ -3574,6 +3938,32 @@ $("palmod-url-form")?.addEventListener("submit", async (e) => {
   } catch (err) { toast(err.message, "err"); }
   finally { if (btn) btn.disabled = false; }
 });
+
+// ---- Properties (Expanded + Searchable) ----
+const PROP_FIELDS = [
+  ["motd", "MOTD (Server Description)", "text"],
+  ["max-players", "Max Players", "number"],
+  ["gamemode", "Default Gamemode", "select", ["survival", "creative", "adventure", "spectator"]],
+  ["force-gamemode", "Force Gamemode on Join", "select", ["false", "true"]],
+  ["difficulty", "Difficulty", "select", ["peaceful", "easy", "normal", "hard"]],
+  ["hardcore", "Hardcore Mode", "select", ["false", "true"]],
+  ["online-mode", "Online Mode (Mojang Auth)", "select", ["true", "false"]],
+  ["white-list", "Whitelist Enabled", "select", ["false", "true"]],
+  ["enforce-whitelist", "Enforce Whitelist", "select", ["false", "true"]],
+  ["pvp", "PvP Enabled", "select", ["true", "false"]],
+  ["view-distance", "View Distance (Chunks)", "number"],
+  ["simulation-distance", "Simulation Distance", "number"],
+  ["spawn-protection", "Spawn Protection Radius", "number"],
+  ["allow-flight", "Allow Flight (Mods/Elytra)", "select", ["false", "true"]],
+  ["allow-nether", "Allow Nether", "select", ["true", "false"]],
+  ["enable-command-block", "Command Blocks", "select", ["false", "true"]],
+  ["spawn-monsters", "Spawn Monsters", "select", ["true", "false"]],
+  ["spawn-animals", "Spawn Animals", "select", ["true", "false"]],
+  ["level-name", "World Folder Name", "text"],
+  ["level-seed", "World Seed", "text"],
+  ["max-tick-time", "Watchdog Max Tick (ms)", "number"],
+  ["resource-pack", "Resource Pack URL", "text"],
+];
 
 const PALWORLD_PROP_CATS = [
   ["all", "All Settings"],
@@ -3669,11 +4059,14 @@ const PALWORLD_GAMEPLAY_PRESETS = {
   },
 };
 
+// [key, label, type, optionsOrStep, category, hint]
 const PALWORLD_PROP_FIELDS = [
+  // Egg & Breeding
   ["PalEggDefaultHatchingTime", "Egg Hatching Time (Hours)", "number", "any", "breeding", "0 = Instant hatch, 2 = Casual, 72 = Official default"],
   ["WorkSpeedRate", "Base & Breeding Work Speed", "number", "any", "breeding", "Multiplier for base Pals, crafting & breeding timers"],
   ["bAllowGlobalPalboxExport", "Global Palbox Export", "select", ["True", "False"], "breeding", "Allow exporting Pals to Global Palbox"],
   ["bAllowGlobalPalboxImport", "Global Palbox Import", "select", ["False", "True"], "breeding", "Allow importing Pals from Global Palbox"],
+  // Rates & Drops
   ["Difficulty", "Difficulty Preset", "select", ["None", "Casual", "Normal", "Hard"], "rates", "Base preset; individual rates below override"],
   ["ExpRate", "XP Gain Multiplier", "number", "any", "rates", "1 = Normal, 2 = 2x XP, 5 = Fast leveling"],
   ["PalCaptureRate", "Pal Capture Rate", "number", "any", "rates", "1 = Normal, 2 = 2x easier capture chance"],
@@ -3686,6 +4079,7 @@ const PALWORLD_PROP_FIELDS = [
   ["NightTimeSpeedRate", "Nighttime Speed Rate", "number", "any", "rates", "1 = Normal, 2 = Nights pass 2x faster"],
   ["SupplyDropSpan", "Supply / Meteor Drop Span (Min)", "number", "1", "rates", "Minutes between meteor & supply drops (default 180)"],
   ["ItemWeightMultiplier", "Inventory Weight Multiplier", "number", "any", "rates", "0.5 = Half carry weight, 0 = No encumbrance"],
+  // Player
   ["DeathPenalty", "Death Penalty", "select", ["All", "None", "Item", "ItemAndEquipment", "ItemAndEquipmentAndPal"], "player", "None = Keep everything on death"],
   ["PlayerStaminaDecreaceRate", "Player Stamina Drain Rate", "number", "any", "player", "0.5 = Half stamina drain, 0.1 = Nearly endless"],
   ["PlayerStomachDecreaceRate", "Player Hunger Drain Rate", "number", "any", "player", "0.5 = Get hungry half as fast"],
@@ -3696,6 +4090,7 @@ const PALWORLD_PROP_FIELDS = [
   ["EquipmentDurabilityDamageRate", "Gear Durability Loss Rate", "number", "any", "player", "0.5 = 2x durability, 0 = Unbreakable weapons/armor"],
   ["bEnableNonLoginPenalty", "Idle / No-Login Penalty", "select", ["True", "False"], "player", "Apply inactivity decay rules"],
   ["bExistPlayerAfterLogout", "Keep Character After Logout", "select", ["False", "True"], "player", "Keep sleeping body in world when offline"],
+  // Pals & Randomizer
   ["PalStaminaDecreaceRate", "Pal Stamina Drain Rate", "number", "any", "pals", "Mount & combat Pal stamina drain (0.5 = 2x stamina)"],
   ["PalStomachDecreaceRate", "Pal Hunger Drain Rate", "number", "any", "pals", "How quickly working/party Pals lose sanity & food"],
   ["PalAutoHPRegeneRate", "Pal Natural HP Regen", "number", "any", "pals", "Passive HP regeneration for Pals"],
@@ -3707,6 +4102,7 @@ const PALWORLD_PROP_FIELDS = [
   ["RandomizerType", "Pal Randomizer Mode", "select", ["None", "Region", "All"], "pals", "Shuffle wild Pal spawns by region or world-wide"],
   ["RandomizerSeed", "Randomizer Seed", "text", null, "pals", "Seed string used when Randomizer Mode != None"],
   ["bIsRandomizerPalLevelRandom", "Randomize Pal Levels", "select", ["False", "True"], "pals", "Also randomize Pal levels in randomizer mode"],
+  // Bases & Guilds
   ["BaseCampMaxNum", "Max Bases (Entire World)", "number", "1", "bases", "Server-wide cap on total bases (default 128)"],
   ["BaseCampMaxNumInGuild", "Max Bases Per Guild", "number", "1", "bases", "How many bases each guild can place (default 4)"],
   ["BaseCampWorkerMaxNum", "Max Worker Pals Per Base", "number", "1", "bases", "Workers active at one Palbox (15–20 typical)"],
@@ -3720,6 +4116,7 @@ const PALWORLD_PROP_FIELDS = [
   ["AutoResetGuildTimeNoOnlinePlayers", "Inactive Guild Timeout (Hours)", "number", "any", "bases", "Hours offline before auto-disband (default 72)"],
   ["bBuildAreaLimit", "No-Build Zone Restrictions", "select", ["False", "True"], "bases", "Restrict building near fast travel & boss towers"],
   ["bInvisibleOtherGuildBaseCampAreaFX", "Hide Other Guild Circles", "select", ["False", "True"], "bases", "Hide visual perimeter rings of rival bases"],
+  // PvP & World
   ["bIsPvP", "PvP Mode", "select", ["False", "True"], "world", "Enable PvP combat & raiding"],
   ["bEnablePlayerToPlayerDamage", "Player vs Player Damage", "select", ["False", "True"], "world", "Allow players to damage each other"],
   ["bEnableFriendlyFire", "Guild Friendly Fire", "select", ["False", "True"], "world", "Allow hitting guildmates"],
@@ -3731,10 +4128,11 @@ const PALWORLD_PROP_FIELDS = [
   ["DropItemAliveMaxHours", "Dropped Item Despawn (Hours)", "number", "any", "world", "Hours before ground items despawn"],
   ["autoSaveSpan", "Autosave Span (Sec)", "number", "any", "world", "Autosave interval in seconds (default 30)"],
   ["bIsUseBackupSaveData", "Keep Internal Save Backups", "select", ["True", "False"], "world", "Maintain rotating local backup saves"],
+  // Server, Auth & REST
   ["ServerName", "Server Name", "text", null, "server", "Displayed in browser & join banner"],
   ["ServerDescription", "Server Description", "text", null, "server", "Displayed on server info screen"],
   ["ServerPassword", "Join Password", "text", null, "server", "Optional password required to join server"],
-  ["AdminPassword", "Admin / REST Password", "text", null, "server", "Used by /AdminPassword and Crafty Neko REST"],
+  ["AdminPassword", "Admin / REST Password", "text", null, "server", "Used by /AdminPassword and Sanourah REST"],
   ["ServerPlayerMaxNum", "Max Players", "number", "1", "server", "Max concurrent players (up to 32)"],
   ["bIsMultiplay", "Public Server Listing", "select", ["False", "True"], "server", "Broadcast to community server list"],
   ["bUseAuth", "Steam / EOS Auth", "select", ["True", "False"], "server", "Verify player accounts on join"],
@@ -3744,7 +4142,7 @@ const PALWORLD_PROP_FIELDS = [
   ["Region", "Region Tag", "text", null, "server", "Optional region label (blank = auto)"],
   ["bShowPlayerList", "Show Player List in Browser", "select", ["False", "True"], "server", "Expose player list in lobby query"],
   ["ChatPostLimitPerMinute", "Chat Rate Limit (/min)", "number", "1", "server", "Messages per player per minute"],
-  ["RESTAPIEnabled", "Built-in REST API", "select", ["True", "False"], "server", "Required for Crafty Neko live stats, players & console"],
+  ["RESTAPIEnabled", "Built-in REST API", "select", ["True", "False"], "server", "Required for Sanourah live stats, players & console"],
   ["RESTAPIPort", "REST API Local Port", "number", "1", "server", "Loopback port (managed automatically)"],
   ["RCONEnabled", "Source RCON Enabled", "select", ["False", "True"], "server", "Optional legacy RCON"],
   ["RCONPort", "Source RCON Port", "number", "1", "server", "Port when RCONEnabled=True"],
@@ -3956,12 +4354,7 @@ async function loadProperties() {
     const data = await api(`/api/servers/${encodeURIComponent(sid)}/properties`);
     if (state.currentServerId !== sid) return;
     const srv = state.servers.find((s) => s.id === sid);
-  const isPal = srv?.software === "palworld";
-  if ($("backups-live-desc")) {
-    $("backups-live-desc").innerHTML = isPal
-      ? "Live backups flush via Palworld REST (<code>save</code>) and archive <code>Pal/Saved/</code> (excluding logs &amp; crashes)."
-      : "Live backups automatically flush world chunks (<code>save-off</code> &rarr; <code>save-all</code> &rarr; <code>save-on</code>) and exclude logs &amp; locks.";
-  }
+    const caps = gameCaps(srv);
     const isPal = srv?.software === "palworld" || data.software === "palworld";
     if ($("props-card-title")) $("props-card-title").textContent = data.file || (isPal ? "PalWorldSettings.ini" : "server.properties");
     if ($("props-card-subtitle")) {
@@ -3972,9 +4365,9 @@ async function loadProperties() {
     if ($("quick-configs-desc")) {
       $("quick-configs-desc").textContent = isPal
         ? "One-click editor for PalWorldSettings.ini & DefaultPalWorldSettings.ini on disk."
-        : "One-click editor for Paper, Purpur, Spigot, Bukkit, and JVM configs on disk.";
+        : "One-click editor for server configs on disk.";
     }
-    $("motd-designer-card")?.classList.toggle("hidden", isPal || state.rawPropsMode);
+    $("motd-designer-card")?.classList.toggle("hidden", !caps.supports_motd || state.rawPropsMode);
     $("palworld-presets-card")?.classList.toggle("hidden", !isPal || state.rawPropsMode);
     _loadedProps = data.properties || {};
     state._origLoadedProps = { ..._loadedProps };
@@ -3986,7 +4379,7 @@ async function loadProperties() {
       $("pal-rest-info").innerHTML = `Loopback REST: <code>http://127.0.0.1:${esc(restPort)}/v1/api</code> (${esc(restEnabled)}) &bull; Game UDP: <code>${esc(srv?.port || _loadedProps.PublicPort || 8211)}</code> &bull; AdminPassword: <code>${pwState}</code>`;
     }
     renderPropertiesForm();
-    if (!isPal) syncMotdDesignerFromProps();
+    if (caps.supports_motd) syncMotdDesignerFromProps();
   } catch (err) { toast(err.message, "err"); }
 }
 $("props-search-input").addEventListener("input", renderPropertiesForm);
@@ -4172,6 +4565,13 @@ syncScheduleFormVisibility();
 async function loadSchedulesTab() {
   const sid = state.currentServerId;
   if (!sid) return;
+  const srv = state.servers.find((s) => s.id === sid);
+  const isPal = srv?.software === "palworld";
+  if ($("sched-payload")) {
+    $("sched-payload").placeholder = isPal
+      ? "broadcast Server backup running soon!"
+      : "say Server backup running soon!";
+  }
   try {
     const data = await api(`/api/servers/${encodeURIComponent(sid)}/schedules`);
     if (state.currentServerId !== sid) return;
@@ -4424,7 +4824,7 @@ $("create-backup-btn").addEventListener("click", async () => {
   finally { btn.disabled = false; btn.textContent = "+ Create Backup"; }
 });
 
-$("backup-upload-input")?.addEventListener("change", async (e) => {
+$("backup-upload-input").addEventListener("change", async (e) => {
   const file = e.target.files?.[0];
   const sid = state.currentServerId;
   if (!file || !sid) return;
@@ -4466,11 +4866,8 @@ function inferLaunchModeForFile(relPath) {
     return "jar";
   }
   if (base.endsWith(".sh") || base.endsWith(".bat") || base.endsWith(".cmd")) return "script";
-  if (base === "bedrock_server" || base === "bedrock_server.exe") {
+  if (base === "bedrock_server" || base === "bedrock_server.exe" || base === "palserver-linux-shipping" || base === "palserver-cmd.exe") {
     return state.channel === "beta" ? "binary" : "custom";
-  }
-  if (base === "palserver-linux-shipping" || base === "palserver-cmd.exe" || base === "palserver.exe") {
-    return "binary";
   }
   return "";
 }
@@ -4774,12 +5171,6 @@ async function scanServerExecutables(sid) {
   const picker = $("cfg-exec-picker");
   if (!picker || !sid) return;
   const srv = state.servers.find((s) => s.id === sid);
-  const isPal = srv?.software === "palworld";
-  if ($("backups-live-desc")) {
-    $("backups-live-desc").innerHTML = isPal
-      ? "Live backups flush via Palworld REST (<code>save</code>) and archive <code>Pal/Saved/</code> (excluding logs &amp; crashes)."
-      : "Live backups automatically flush world chunks (<code>save-off</code> &rarr; <code>save-all</code> &rarr; <code>save-on</code>) and exclude logs &amp; locks.";
-  }
   const curMode = srv?.launch_mode || $("cfg-launch-mode")?.value || "jar";
   const curTarget = srv?.launch_target || $("cfg-launch-target")?.value || "";
   picker.innerHTML = `<option value="">Scanning server folder...</option>`;
@@ -4845,14 +5236,35 @@ function loadServerSettingsTab() {
   $("cfg-java").value = String(srv.java_major);
   $("cfg-launch-mode").value = srv.launch_mode || "jar";
   $("cfg-launch-target").value = srv.launch_target || "server.jar";
+  const caps = gameCaps(srv);
+  const meta = gameMeta(srv);
   if ($("srv-settings-title")) $("srv-settings-title").textContent = isPal ? "Startup, RAM & Launch Settings" : "Startup, RAM & Java Settings";
-  $("cfg-java-wrap")?.classList.toggle("hidden", isPal);
-  $("palworld-update-card")?.classList.toggle("hidden", !isPal);
+  if ($("cfg-port-label")) $("cfg-port-label").textContent = `${meta?.port_protocol || (isPal ? "UDP" : "TCP")} Game Port`;
+  $("cfg-java-wrap")?.classList.toggle("hidden", isPal || (meta && meta.runtime_type !== "java"));
+  $("palworld-update-card")?.classList.toggle("hidden", !caps.supports_updates);
+  if ($("game-update-title")) $("game-update-title").textContent = `${meta?.name || srv.software} Updates`;
+  if ($("game-update-desc")) {
+    $("game-update-desc").textContent = `Check for new ${meta?.name || srv.software} server releases and manually install updates when stopped.`;
+  }
   $("srv-reinstall-card")?.classList.toggle("hidden", isPal);
-  $("srv-icon-card")?.classList.toggle("hidden", isPal);
+  $("srv-modpack-card")?.classList.toggle("hidden", !caps.supports_modpack_updater);
+  $("srv-icon-card")?.classList.toggle("hidden", !caps.supports_motd);
+  if ($("cfg-cpu-quota")) $("cfg-cpu-quota").value = String(srv.cpu_quota_pct || 0);
+  if ($("cfg-mem-limit")) $("cfg-mem-limit").value = String(srv.mem_limit_mb || 0);
+  if ($("cfg-cgroups-badge")) {
+    $("cfg-cgroups-badge").textContent = state.cgroupsAvailable ? "Active (systemd cgroups v2)" : "Unavailable on host";
+    $("cfg-cgroups-badge").className = `badge ${state.cgroupsAvailable ? "online" : "neutral"}`;
+  }
   if (isPal && $("pal-upd-status-box")) {
     $("pal-upd-status-box").innerHTML = `<div class="muted sm-text">Click <strong>Check for Updates</strong> to compare your installed build/manifest with Steam (Auto-update is OFF).</div>`;
     if ($("pal-request-upd-btn")) $("pal-request-upd-btn").className = "btn warn";
+  }
+  if ($("cfg-jvm-preset-label")) $("cfg-jvm-preset-label").textContent = isPal ? "Launch Flags Preset" : "JVM Flag Preset";
+  if ($("cfg-jvm-args-label")) $("cfg-jvm-args-label").textContent = isPal ? "Extra Launch Arguments" : "Extra JVM Arguments";
+  if ($("cfg-jvm-args")) {
+    $("cfg-jvm-args").placeholder = isPal
+      ? "-useperfthreads -NoAsyncLoadingThread -UseMultithreadForDS"
+      : "-XX:+UseZGC -XX:+ZGenerational";
   }
   const presetSel = $("cfg-jvm-preset");
   if (presetSel) {
@@ -4867,11 +5279,6 @@ function loadServerSettingsTab() {
          <option value="aikar">Aikar's Flags (Paper / Purpur / Modpacks)</option>
          <option value="zgc">Generational ZGC (Java 21+ Low Pause)</option>`;
     presetSel.value = "";
-  }
-  if ($("cfg-jvm-args")) {
-    $("cfg-jvm-args").placeholder = isPal
-      ? "-useperfthreads -NoAsyncLoadingThread -UseMultithreadForDS"
-      : "-XX:+UseZGC -XX:+ZGenerational";
   }
   if ($("reinst-title")) {
     $("reinst-title").textContent = isPal
@@ -4892,7 +5299,7 @@ function loadServerSettingsTab() {
   $("cfg-auto-start").checked = Boolean(srv.auto_start);
   scanServerExecutables(srv.id);
 
-  const validSw = ["paper", "purpur", "fabric", "neoforge", "forge", "vanilla", "palworld"];
+  const validSw = ["paper", "purpur", "velocity", "fabric", "neoforge", "forge", "vanilla", "bedrock", "palworld"];
   const initSw = validSw.includes(srv.software) ? srv.software : "paper";
   $("reinst-software").value = initSw;
   loadMcVersions(initSw, "reinst-version", "reinst-java-hint", srv.mc_version);
@@ -4907,7 +5314,7 @@ function loadServerSettingsTab() {
 
   $("clone-name").value = `${srv.name} Copy`.slice(0, 48);
   prefillNextPort("clone-port", srv.software);
-  const cliBin = state.channel === "beta" ? "crafty-neko-beta" : "crafty-neko";
+  const cliBin = state.channel === "beta" ? "sanourah-beta" : "sanourah";
   $("srv-cli-cmd").textContent = `${cliBin} restart "${srv.id}"`;
 
   const tok = srv.action_token || "";
@@ -4919,6 +5326,7 @@ function loadServerSettingsTab() {
       <button type="button" class="btn ghost xs" data-action="copy-text" data-text="${esc(hookUrl)}" data-msg="Copied ${act} webhook">Copy</button>
     </div>`;
   }).join("");
+  loadModpackUpdater(srv);
 }
 
 $("scan-exec-btn")?.addEventListener("click", () => {
@@ -4934,6 +5342,102 @@ $("cfg-exec-picker")?.addEventListener("change", (e) => {
   if (mode) $("cfg-launch-mode").value = mode;
   if (target) $("cfg-launch-target").value = target;
   toast(`Selected [${mode}] ${target} — click Save Configuration to apply`);
+});
+
+function loadModpackUpdater(srv) {
+  if (!srv || !$("mp-link-source")) return;
+  $("mp-link-source").value = srv.pack_source || "modrinth";
+  $("mp-link-id").value = srv.pack_id || "";
+  $("mp-upd-controls").classList.add("hidden");
+  $("mp-upd-version").innerHTML = "";
+  if (srv.pack_source && srv.pack_id) {
+    const inst = srv.pack_version_name ? ` (installed: ${srv.pack_version_name})` : "";
+    $("mp-upd-status").textContent = `Linked to ${srv.pack_source}:${srv.pack_id}${inst}. Click Check Updates to view versions.`;
+  } else {
+    $("mp-upd-status").textContent = "Update an imported Modrinth or CurseForge modpack safely without losing your worlds or player data.";
+  }
+}
+
+async function checkModpackUpdatesForCurrent() {
+  const sid = state.currentServerId;
+  const btn = $("mp-upd-check-btn");
+  if (!sid || !btn) return;
+  btn.disabled = true;
+  btn.textContent = "Checking...";
+  try {
+    const res = await api(`/api/servers/${encodeURIComponent(sid)}/modpack/updates`);
+    const vers = res.versions || [];
+    $("mp-upd-version").innerHTML = vers.map((v) =>
+      `<option value="${esc(v.id)}">${esc(v.name)}${v.id === res.current_version_id ? " (Installed)" : ""}</option>`
+    ).join("");
+    $("mp-upd-controls").classList.toggle("hidden", !(res.linked && vers.length));
+    if (!res.linked) {
+      $("mp-upd-status").textContent = "Not linked yet. Enter a Modrinth or CurseForge project ID below first.";
+    } else if (res.update_available) {
+      $("mp-upd-status").textContent = `Update available: ${res.latest_version_name} (current: ${res.current_version_name || "unknown"})`;
+    } else {
+      $("mp-upd-status").textContent = `Up to date (${res.current_version_name || res.latest_version_name || "latest"})`;
+    }
+  } catch (err) {
+    toast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Check Updates";
+  }
+}
+
+$("mp-upd-check-btn").addEventListener("click", checkModpackUpdatesForCurrent);
+$("mp-link-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const sid = state.currentServerId;
+  if (!sid) return;
+  const btn = $("mp-link-btn");
+  btn.disabled = true;
+  try {
+    const res = await api(`/api/servers/${encodeURIComponent(sid)}/modpack/link`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        pack_source: $("mp-link-source").value,
+        pack_id: $("mp-link-id").value.trim(),
+      }),
+    });
+    toast("Modpack linked to server");
+    await refreshAll();
+    if (res.server) loadModpackUpdater(res.server);
+    await checkModpackUpdatesForCurrent();
+  } catch (err) {
+    toast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
+$("mp-upd-run-btn").addEventListener("click", async () => {
+  const sid = state.currentServerId;
+  const verSel = $("mp-upd-version");
+  if (!sid || !verSel?.value) return;
+  const label = verSel.options[verSel.selectedIndex]?.textContent || verSel.value;
+  if (!confirm(`Update modpack to ${label}? Stop the server first. Your worlds, player files, and server.properties are preserved and a pre-update snapshot is saved automatically.`)) return;
+  const btn = $("mp-upd-run-btn");
+  btn.disabled = true;
+  btn.textContent = "Updating...";
+  try {
+    await api(`/api/servers/${encodeURIComponent(sid)}/modpack/update`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        version_id: verSel.value,
+        preserve_configs: $("mp-upd-preserve-cfg").checked,
+      }),
+    });
+    toast("Modpack update started — check Console for progress");
+    await refreshAll();
+  } catch (err) {
+    toast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Update Modpack";
+  }
 });
 
 $("cfg-jvm-preset").addEventListener("change", (e) => {
@@ -4953,30 +5457,29 @@ $("pal-check-upd-btn")?.addEventListener("click", async () => {
   const box = $("pal-upd-status-box");
   if (!sid || !btn || !box) return;
   btn.disabled = true;
-  btn.textContent = "Checking Steam...";
+  btn.textContent = "Checking Updates...";
   try {
-    const res = await api(`/api/servers/${encodeURIComponent(sid)}/palworld/update-check`);
+    const res = await api(`/api/servers/${encodeURIComponent(sid)}/game-update/check`);
     const badgeCls = res.update_available === true ? "starting" : (res.update_available === false ? "online" : "neutral");
     const statusLbl = res.update_available === true
       ? "Update Available"
-      : (res.update_available === false ? "Up to Date" : "Manifest Unknown (Imported / Unverified)");
-    const updDate = res.latest_updated_at ? new Date(res.latest_updated_at * 1000).toLocaleString() : "unknown";
+      : (res.update_available === false ? "Up to Date" : "Status Unknown");
+    const instTxt = res.installed_version || res.installed_buildid || res.installed_manifest || "unknown";
+    const latTxt = res.latest_version || res.latest_buildid || res.latest_manifest || "?";
     box.innerHTML = `
       <div style="min-width:0">
         <div class="row-gap" style="margin-bottom:4px">
           <span class="badge ${badgeCls}">${esc(statusLbl)}</span>
-          <span class="muted sm-text">AppID 2394010 &bull; Depot ${esc(res.depot_id || "?")}</span>
+          ${res.message ? `<span class="muted sm-text">${esc(res.message)}</span>` : ""}
         </div>
         <div class="muted sm-text">
-          Installed: <code>${esc(res.installed_buildid || res.installed_manifest || "unknown")}</code>
-          &nbsp;&rarr;&nbsp;
-          Latest Steam Build: <code>${esc(res.latest_buildid || "?")}</code> (Manifest <code>${esc(res.latest_manifest || "?")}</code>, ${esc(updDate)})
+          Installed: <code>${esc(instTxt)}</code> &nbsp;&rarr;&nbsp; Latest: <code>${esc(latTxt)}</code>
         </div>
       </div>`;
     if ($("pal-request-upd-btn")) {
       $("pal-request-upd-btn").className = res.update_available === true ? "btn primary" : "btn warn";
     }
-    toast(res.update_available === true ? "Palworld Steam update available!" : (res.update_available === false ? "Palworld server is up to date" : "Steam check finished (manifest not stored yet)"));
+    toast(res.update_available === true ? "Server update available!" : (res.update_available === false ? "Server is up to date" : "Update check complete"));
   } catch (err) { toast(err.message, "err"); }
   finally { btn.disabled = false; btn.textContent = "Check for Updates"; }
 });
@@ -4985,15 +5488,45 @@ $("pal-request-upd-btn")?.addEventListener("click", async () => {
   const sid = state.currentServerId;
   const btn = $("pal-request-upd-btn");
   if (!sid || !btn) return;
-  if (!confirm("Request manual Palworld Steam update via DepotDownloader? Stop the server first. Your Pal/Saved world and PalWorldSettings.ini are preserved.")) return;
+  if (!confirm("Install latest server update? Stop the server first. World saves and configs are preserved.")) return;
   btn.disabled = true;
   try {
-    await api(`/api/servers/${encodeURIComponent(sid)}/palworld/update`, { method: "POST" });
-    toast("Palworld update requested — watch Console for live progress");
+    await api(`/api/servers/${encodeURIComponent(sid)}/game-update/apply`, { method: "POST" });
+    toast("Update requested — watch Console for live progress");
     await refreshAll();
     selectTab("console");
   } catch (err) { toast(err.message, "err"); }
   finally { btn.disabled = false; }
+});
+
+$("hytale-auth-btn")?.addEventListener("click", async () => {
+  const sid = state.currentServerId;
+  if (!sid) return;
+  try {
+    await api(`/api/servers/${encodeURIComponent(sid)}/command`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ command: "/auth login device" }),
+    });
+    toast("Sent /auth login device — check Console for OAuth2 URL & code");
+  } catch (err) { toast(err.message, "err"); }
+});
+
+$("srv-save-template-btn")?.addEventListener("click", async () => {
+  const sid = state.currentServerId;
+  if (!sid) return;
+  const srv = state.servers.find((s) => s.id === sid);
+  const name = prompt("Template name:", srv ? `${srv.name} Template` : "My Template");
+  if (!name || !name.trim()) return;
+  try {
+    await api(`/api/servers/${encodeURIComponent(sid)}/save-template`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: name.trim() }),
+    });
+    await loadTemplates();
+    toast(`Saved template '${name.trim()}'`);
+  } catch (err) { toast(err.message, "err"); }
 });
 
 $("reinst-software").addEventListener("change", () => {
@@ -5043,6 +5576,8 @@ $("srv-config-form").addEventListener("submit", async (e) => {
         jvm_args: $("cfg-jvm-args").value.trim(),
         idle_stop_minutes: parseInt($("cfg-idle-stop").value || "0", 10),
         restart_interval_hours: parseInt($("cfg-restart-hours").value || "0", 10),
+        cpu_quota_pct: parseInt($("cfg-cpu-quota")?.value || "0", 10),
+        mem_limit_mb: parseInt($("cfg-mem-limit")?.value || "0", 10),
         auto_restart: $("cfg-auto-restart").checked,
         auto_start: $("cfg-auto-start").checked,
       }),
@@ -5089,8 +5624,8 @@ $("reset-world-btn").addEventListener("click", async () => {
     : "Reset world folder (world, nether, end)? Stop server and create a backup first if needed!";
   if (!confirm(msg)) return;
   try {
-    const res = await api(`/api/servers/${encodeURIComponent(state.currentServerId)}/reset-world`, { method: "POST" });
-    toast(`Reset world folders: ${(res.removed || []).join(", ") || "clean"}`);
+    const res = await api(`/api/servers/${encodeURIComponent(state.currentServerId)}/worlds/reset`, { method: "POST" });
+    toast(`Reset save folders: ${(res.removed || []).join(", ") || "clean"}`);
     await refreshAll();
   } catch (err) { toast(err.message, "err"); }
 });
@@ -5143,6 +5678,9 @@ function renderTunnelStatus(tun, bore, net) {
       : "No ZeroTier network joined yet.";
   }
   if (!tun) return;
+  if ($("tun-auto-restore-chk") && typeof tun.auto_restore === "boolean") {
+    $("tun-auto-restore-chk").checked = tun.auto_restore;
+  }
   $("tun-state").textContent = tun.running ? "Running" : "Stopped";
   $("tun-phase").textContent = tun.phase || "stopped";
   $("tun-linked").textContent = tun.secret_configured ? "Yes" : "No";
@@ -5154,6 +5692,21 @@ function renderTunnelStatus(tun, bore, net) {
   else { $("tun-claim-card").classList.add("hidden"); }
   if (document.activeElement !== $("tun-address-input")) $("tun-address-input").value = tun.public_address || "";
 }
+
+$("tun-auto-restore-chk").addEventListener("change", async (e) => {
+  const chk = e.target;
+  try {
+    const res = await api("/api/tunnel/autostart", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: chk.checked }),
+    });
+    toast(`Tunnel auto-restore ${res.auto_restore ? "enabled" : "disabled"}`);
+  } catch (err) {
+    chk.checked = !chk.checked;
+    toast(err.message, "err");
+  }
+});
 
 $("bore-server-pick").addEventListener("change", (e) => {
   if (e.target.value) $("bore-port-input").value = e.target.value;
@@ -5271,7 +5824,7 @@ $("tun-address-form").addEventListener("submit", async (e) => {
 const JAVA_MC_LABELS = {
   8: "MC 1.7.10 – 1.16.5",
   17: "MC 1.18 – 1.20.4",
-  21: "MC 1.20.5 – 1.21.x",
+  21: "MC 1.20.5 – 1.21.x / Velocity",
   25: "ATM 11 / MC 26.x+",
 };
 
@@ -5283,7 +5836,7 @@ function renderStorageView() {
   const bar = $("st-disk-bar"); bar.style.width = `${Math.min(100, st.disk.percent)}%`;
   bar.className = "progress-fill" + (st.disk.critical ? " danger" : st.disk.low_warning ? " warn" : "");
   const rows = [
-    [`${state.panelName || "Crafty Neko"} + Tunnels`, `${(st.panel_code_mb + st.bin_mb + st.data_mb).toFixed(1)} MB`],
+    [`${state.panelName || "Sanourah"} + Tunnels`, `${(st.panel_code_mb + st.bin_mb + st.data_mb).toFixed(1)} MB`],
     ["Portable Java Runtimes", `${st.java_mb} MB`],
     ["Server Backups", `${st.backups_mb || 0} MB`],
     ...st.servers.map((srv) => [`Server: ${srv.name}`, `${srv.size_mb} MB`]),
@@ -5507,7 +6060,10 @@ async function loadSettingsView() {
     if (data.default_theme && data.default_theme !== state.theme && _themeSaveInFlight === 0) applyTheme(data.default_theme);
     if ($("set-cat-aesthetics")) $("set-cat-aesthetics").value = data.cat_aesthetics || state.catAesthetics || "off";
     $("set-default-browse-view").value = data.default_browse_view || "grid";
-    $("set-panel-port").value = String(data.panel_port || 8080);
+    $("set-panel-port").value = String(data.panel_port || 8081);
+    if ($("set-active-port-badge")) {
+      $("set-active-port-badge").textContent = String(data.active_port || data.panel_port || 8081);
+    }
     $("set-public-address").value = data.public_address || "";
     $("set-log-retention-days").value = String(data.log_retention_days || 60);
     $("set-backup-interval").value = String(data.default_backup_interval_hours || 24);
@@ -5603,7 +6159,7 @@ $("webhook-create-form").addEventListener("submit", async (e) => {
       c.checked = ["start", "stop", "crash", "backup"].includes(c.value);
     });
     toast("Alert webhook added");
-    await Promise.all([loadWebhooks(), loadCloudBackupConfig()]);
+    await loadWebhooks();
   } catch (err) { toast(err.message, "err"); }
 });
 
@@ -5624,6 +6180,7 @@ $("settings-general-form").addEventListener("submit", async (e) => {
         cat_aesthetics: catMode,
         default_browse_view: bview,
         panel_port: parseInt($("set-panel-port").value, 10),
+        apply_now: true,
         public_address: $("set-public-address").value.trim(),
         log_retention_days: parseInt($("set-log-retention-days").value, 10),
         default_backup_interval_hours: parseInt($("set-backup-interval").value, 10),
@@ -5633,12 +6190,23 @@ $("settings-general-form").addEventListener("submit", async (e) => {
     applyTheme(theme);
     applyCatAesthetics(catMode);
     try {
-      localStorage.setItem("crafty_neko_last_server_theme", theme);
-      if (res?.theme_updated_at) localStorage.setItem("crafty_neko_server_theme_ts", String(res.theme_updated_at));
-      localStorage.setItem("crafty_neko_last_server_cat", catMode);
-      if (res?.cat_updated_at) localStorage.setItem("crafty_neko_server_cat_ts", String(res.cat_updated_at));
+      localStorage.setItem("sanourah_last_server_theme", theme);
+      if (res?.theme_updated_at) localStorage.setItem("sanourah_server_theme_ts", String(res.theme_updated_at));
+      localStorage.setItem("sanourah_last_server_cat", catMode);
+      if (res?.cat_updated_at) localStorage.setItem("sanourah_server_cat_ts", String(res.cat_updated_at));
     } catch {}
     setBrowseView(bview, true);
+    if (res.port_changed && res.new_port) {
+      stopPolling();
+      closeStreams();
+      if ($("set-active-port-badge")) $("set-active-port-badge").textContent = String(res.new_port);
+      if ($("beta-host-sub")) $("beta-host-sub").textContent = `v${state.panelVersion || "1.09"} Beta • Port ${res.new_port}`;
+      toast(`Switching ${state.panelName || "Sanourah"} live to port ${res.new_port}... Redirecting...`);
+      const nextUrl = new URL(window.location.href);
+      nextUrl.port = String(res.new_port);
+      setTimeout(() => { window.location.href = nextUrl.toString(); }, 1200);
+      return;
+    }
     toast("Saved global settings");
     await refreshAll();
   } catch (err) { toast(err.message, "err"); }
@@ -5707,7 +6275,7 @@ async function loadCloudBackupConfig() {
     $("cb-sftp-user").value = cfg.sftp_user || "";
     $("cb-sftp-pass").value = "";
     $("cb-sftp-pass").placeholder = cfg.sftp_pass_configured ? `Saved (${cfg.sftp_pass_masked}) — leave blank to keep` : "NAS Password (optional if using SSH key)";
-    $("cb-sftp-remote-dir").value = cfg.sftp_remote_dir || "crafty-neko-backups";
+    $("cb-sftp-remote-dir").value = cfg.sftp_remote_dir || "sanourah-backups";
     $("cb-sftp-key-path").value = cfg.sftp_key_path || "";
     $("cb-sftp-status").textContent = cfg.sftp_installed
       ? "OpenSSH SFTP client detected on host — supports password or SSH key auth over LAN."
@@ -5715,7 +6283,7 @@ async function loadCloudBackupConfig() {
     $("cb-s3-endpoint").value = cfg.s3_endpoint || "";
     $("cb-s3-bucket").value = cfg.s3_bucket || "";
     $("cb-s3-region").value = cfg.s3_region || "auto";
-    $("cb-s3-prefix").value = cfg.s3_prefix ?? "crafty-neko-backups";
+    $("cb-s3-prefix").value = cfg.s3_prefix ?? "sanourah-backups";
     $("cb-s3-access").value = cfg.s3_access_key || "";
     $("cb-s3-secret").value = "";
     $("cb-s3-secret").placeholder = cfg.s3_secret_configured ? `Saved (${cfg.s3_secret_masked}) — leave blank to keep` : "Secret Access Key";
@@ -5733,8 +6301,8 @@ async function loadCloudBackupConfig() {
   }
 }
 
-$("cb-provider")?.addEventListener("change", (e) => toggleCloudProviderFields(e.target.value));
-$("cb-test-btn")?.addEventListener("click", async () => {
+$("cb-provider").addEventListener("change", (e) => toggleCloudProviderFields(e.target.value));
+$("cb-test-btn").addEventListener("click", async () => {
   const btn = $("cb-test-btn");
   btn.disabled = true;
   btn.textContent = "Testing...";
@@ -5789,7 +6357,7 @@ $("cb-sync-all-btn")?.addEventListener("click", async () => {
     btn.textContent = "Sync All Latest to NAS";
   }
 });
-$("cloud-backup-form")?.addEventListener("submit", async (e) => {
+$("cloud-backup-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const btn = $("cb-save-btn");
   btn.disabled = true;
@@ -5859,7 +6427,7 @@ $("clear-ai-key-btn").addEventListener("click", async () => {
 
 // ---- Documentation & Guides View ----
 function buildDocsSectionsData(docs) {
-  const cli = docs?.cli_bin || (state.channel === "beta" ? "crafty-neko-beta" : "crafty-neko");
+  const cli = docs?.cli_bin || (state.channel === "beta" ? "sanourah-beta" : "sanourah");
   const alias = docs?.cli_alias || (state.channel === "beta" ? "mc-beta" : "mc");
   const port = docs?.port || state.activePort || 8080;
   const engines = (docs?.allowed_software || ["paper", "purpur", "fabric", "neoforge", "forge", "vanilla"])
@@ -5870,12 +6438,12 @@ function buildDocsSectionsData(docs) {
   return {
     start: [
       {
-        title: "Welcome to Crafty Neko",
+        title: "Welcome to Sanourah",
         badge: isBeta ? "Beta Channel" : "Stable Channel",
         summary: `Lightweight, zero-dependency Python + SQLite game server host panel running on port ${port}.`,
         bullets: [
           `Supported server engines (${(docs?.allowed_software || []).length || 6}): ${engines}.`,
-          "Automatic Adoptium JRE provisioning for Java 8, 17, 21, and 25, plus native Palworld (Steam) runtime.",
+          "Automatic Adoptium JRE provisioning for Java 8, 17, 21, and 25, plus native Palworld (Steam) & Bedrock runtimes.",
           `Control every panel feature from the browser or Linux terminal via '${cli}' (alias '${alias}').`,
         ],
         callout: isBeta
@@ -5896,7 +6464,7 @@ function buildDocsSectionsData(docs) {
       {
         title: "Java Version Compatibility",
         badge: "Runtime",
-        summary: "Crafty Neko downloads isolated Adoptium JRE runtimes into java/ without touching your system Java.",
+        summary: "Sanourah downloads isolated Adoptium JRE runtimes into java/ without touching your system Java.",
         bullets: [
           "Java 8: Legacy modded servers (MC 1.7.10 – 1.16.5).",
           "Java 17: MC 1.18 – 1.20.4 Paper, Fabric, and Forge packs.",
@@ -5909,8 +6477,8 @@ function buildDocsSectionsData(docs) {
         badge: "Channels",
         summary: "Run Stable and Beta side-by-side cleanly with isolated databases and systemd units.",
         bullets: [
-          "Stable: port 8080, CLI 'crafty-neko' / 'mc', unit 'crafty-neko.service'.",
-          "Beta: port 8081, CLI 'crafty-neko-beta' / 'mc-beta', unit 'crafty-neko-beta.service'.",
+          "Stable: port 8080, CLI 'sanourah' / 'mc', unit 'sanourah.service'.",
+          "Beta: port 8081, CLI 'sanourah-beta' / 'mc-beta', unit 'sanourah-beta.service'.",
           "Themes changed via Web Settings or CLI automatically sync to open browser tabs.",
         ],
       },
@@ -5977,7 +6545,7 @@ function buildDocsSectionsData(docs) {
         bullets: [
           "Ctrl+K / Cmd+K — Open Quick Command Palette anywhere (jump views, servers, tabs, start/stop).",
           "Ctrl+S / Cmd+S — Save currently open Properties, Quick Config, or File Manager editor.",
-          "Console Tab — Autocomplete common Minecraft commands or online player names.",
+          "Console Tab — Autocomplete game commands (Minecraft or Palworld REST) or online player names.",
           "Console Up / Down Arrows — Cycle through recently sent commands.",
           "Customize quick console buttons from the Console tab's Edit Shortcuts button or CLI.",
         ],
@@ -5985,7 +6553,7 @@ function buildDocsSectionsData(docs) {
       {
         title: "CLI Quick Tips & Everyday Flow",
         badge: "Terminal",
-        summary: "New simplified commands in v0.99 let you control every part of Crafty Neko.",
+        summary: "New simplified commands in v1.19 let you control every part of Sanourah.",
         bullets: [
           `Run '${cli} shell' for an interactive terminal REPL with tab-completion and numbered menu.`,
           `If you have 1 server, omit the name: '${cli} start', '${cli} console -f', '${cli} attach'.`,
@@ -6000,7 +6568,7 @@ function buildDocsSectionsData(docs) {
         summary: "Quick resolutions for the most frequent server and panel hiccups.",
         bullets: [
           "UnsupportedClassVersionError: Switch the server's Java version to 21 or 25 in Server Settings (or via CLI 'config set --java 21').",
-          `Port already in use / bind failed: Check another MC server or panel port isn't using the same port ('${cli} doctor').`,
+          `Port already in use / bind failed: Check another game server or panel port isn't using the same port ('${cli} doctor').`,
           `Forgot web login or 2FA locked out: Use SSH/Linux console '${cli} reset-password <user> --disable-2fa'.`,
           "Forge/NeoForge modpack failing to start: Ensure Launch Mode is 'args_file' pointing at libraries/.../unix_args.txt ('exec detect').",
         ],
@@ -6008,7 +6576,7 @@ function buildDocsSectionsData(docs) {
       {
         title: "Portable Migration Between VMs",
         badge: "Deploy",
-        summary: "Move or clone your Crafty Neko installation to any Ubuntu/Debian/Fedora VM in seconds.",
+        summary: "Move or clone your Sanourah installation to any Ubuntu/Debian/Fedora VM in seconds.",
         bullets: [
           "Run './package.sh' (or './package.sh --include-data' to snapshot panel.db safely).",
           "Extract on the new VM and run './install.sh' (--port 8090, --system, --with-java 21,25).",
@@ -6020,7 +6588,7 @@ function buildDocsSectionsData(docs) {
 }
 
 const DOCS_QUICK_CLI = (cli) => [
-  { cmd: `${cli} shell`, desc: "Open interactive Crafty Neko shell + numbered menu" },
+  { cmd: `${cli} shell`, desc: "Open interactive Sanourah shell + numbered menu" },
   { cmd: `${cli} list`, desc: "List all game servers (Minecraft & Palworld), ports, RAM, and live state" },
   { cmd: `${cli} create`, desc: "Guided interactive server creation wizard" },
   { cmd: `${cli} start`, desc: "Start server (auto-selects when 1 server exists)" },
@@ -6031,7 +6599,7 @@ const DOCS_QUICK_CLI = (cli) => [
   { cmd: `${cli} doctor`, desc: "Run health check on Python, SQLite, service, Java & tunnels" },
   { cmd: `${cli} ai diagnose`, desc: "Scan console & crash reports for fixes (no API key needed)" },
   { cmd: `${cli} service status`, desc: "Check systemd panel unit status & recent logs" },
-  { cmd: `${cli} completion install`, desc: "Install bash tab completion for all Crafty Neko CLIs" },
+  { cmd: `${cli} completion install`, desc: "Install bash tab completion for all Sanourah CLIs" },
 ];
 
 function renderDocsCardHtml(card) {
@@ -6060,11 +6628,11 @@ function renderDocsView() {
   const box = $("docs-content");
   if (!box) return;
   const docs = state.docsData || {
-    panel_name: state.panelName || "Crafty Neko",
-    version: state.panelVersion || "0.99",
+    panel_name: state.panelName || "Sanourah",
+    version: state.panelVersion || "1.09",
     channel: state.channel || "stable",
     port: state.activePort || 8080,
-    cli_bin: state.channel === "beta" ? "crafty-neko-beta" : "crafty-neko",
+    cli_bin: state.channel === "beta" ? "sanourah-beta" : "sanourah",
     cli_alias: state.channel === "beta" ? "mc-beta" : "mc",
     allowed_software: state.channel === "beta"
       ? ["paper", "purpur", "velocity", "fabric", "neoforge", "forge", "vanilla", "bedrock", "palworld"]
@@ -6151,7 +6719,7 @@ function renderDocsView() {
         <h3>Quick Everyday CLI (${esc(docs.cli_bin)} / ${esc(docs.cli_alias)})</h3>
         <span class="badge online">100% Web Parity</span>
       </div>
-      <p class="muted sm-text" style="margin:0 0 10px">Tip: When only one Minecraft server exists, you can omit the server name on commands like <code>${esc(docs.cli_bin)} start</code>, <code>stop</code>, <code>console -f</code>, and <code>attach</code>.</p>
+      <p class="muted sm-text" style="margin:0 0 10px">Tip: When only one server exists, you can omit the server name on commands like <code>${esc(docs.cli_bin)} start</code>, <code>stop</code>, <code>console -f</code>, and <code>attach</code>.</p>
       <div class="list-stack">${quickCli.map(renderDocsCmdRowHtml).join("")}</div>
     </div>
     ${cliSections.map((sec) => `
@@ -6196,8 +6764,8 @@ function renderAboutView(data) {
   const email = (data?.email || "").trim();
   const contact = (data?.contact || "").trim();
   const bio = (data?.bio || "").trim();
-  const brand = (data?.panel_name || state.panelName || "Crafty Neko").trim() || "Crafty Neko";
-  const ver = (data?.version || state.panelVersion || "0.99").trim() || "0.99";
+  const brand = (data?.panel_name || state.panelName || "Sanourah").trim() || "Sanourah";
+  const ver = (data?.version || state.panelVersion || "1.09").trim() || "1.19";
   const isBeta = (data?.channel || state.channel) === "beta";
   if ($("about-disp-version")) {
     $("about-disp-version").textContent = isBeta ? `${brand} v${ver} Beta` : `${brand} v${ver}`;
@@ -6389,6 +6957,12 @@ document.addEventListener("click", async (e) => {
     } finally {
       el.disabled = false;
       el.textContent = prevTxt;
+    }
+  } else if (act === "open-alog") {
+    const fn = el.dataset.file;
+    if (fn && $("alog-file-select")) {
+      $("alog-file-select").value = fn;
+      loadArchivedLogFile(fn, $("alog-search-input").value.trim(), $("alog-level-select").value);
     }
   } else if (act === "delete-backup") {
     if (!confirm(`Delete backup '${el.dataset.fn}'?`)) return;
@@ -6622,14 +7196,14 @@ document.addEventListener("click", async (e) => {
         method: "PUT", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ enabled: el.dataset.enabled === "1" }),
       });
-      await Promise.all([loadWebhooks(), loadCloudBackupConfig()]);
+      await loadWebhooks();
     } catch (err) { toast(err.message, "err"); }
   } else if (act === "delete-webhook") {
     if (!confirm("Delete this alert webhook?")) return;
     try {
       await api(`/api/webhooks/${el.dataset.id}`, { method: "DELETE" });
       toast("Alert webhook deleted");
-      await Promise.all([loadWebhooks(), loadCloudBackupConfig()]);
+      await loadWebhooks();
     } catch (err) { toast(err.message, "err"); }
   }
 });

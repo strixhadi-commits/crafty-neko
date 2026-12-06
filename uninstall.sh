@@ -27,21 +27,22 @@ if [[ -f /etc/systemd/system/crafty-neko.service ]]; then
 fi
 
 TARGET_MC="$(readlink -f "$DIR/bin/mc")"
-for link in "$HOME/.local/bin/mc" "$HOME/.local/bin/crafty-neko"; do
+for link in "$HOME/.local/bin/mc" "$HOME/.local/bin/crafty-neko" "$HOME/.local/bin/sanourah"; do
   if [[ -L "$link" ]] && [[ "$(readlink -f "$link" 2>/dev/null || true)" == "$TARGET_MC" ]]; then
     rm -f "$link"
   fi
 done
-for link in /usr/local/bin/mc /usr/local/bin/crafty-neko; do
+for link in /usr/local/bin/mc /usr/local/bin/crafty-neko /usr/local/bin/sanourah; do
   if [[ -L "$link" ]] && [[ "$(readlink -f "$link" 2>/dev/null || true)" == "$TARGET_MC" ]]; then
     rm -f "$link" 2>/dev/null || sudo rm -f "$link" || true
   fi
 done
 
-echo "Crafty Neko service and CLI symlinks removed."
+echo "Sanourah service and CLI symlinks removed."
 if [[ "$PURGE" -eq 1 ]]; then
-  echo "Removing data/, servers/, backups/, java/, bin/ in $DIR..."
-  rm -rf "$DIR/data" "$DIR/servers" "$DIR/backups" "$DIR/java" "$DIR/bin"
+  echo "Removing data/, servers/, backups/, java/, and downloaded binaries in $DIR..."
+  rm -rf "$DIR/data" "$DIR/servers" "$DIR/backups" "$DIR/java"
+  rm -rf "$DIR/bin/bore" "$DIR/bin/playit" "$DIR/bin/playitd" "$DIR/bin/depotdownloader" "$DIR/bin/steam_sdk"
 else
   echo "Server data, backups, and panel DB inside $DIR were preserved."
 fi

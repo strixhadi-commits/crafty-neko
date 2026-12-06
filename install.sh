@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Crafty Neko Portable VM Installer
+# Sanourah Portable VM Installer
 # Works cleanly on Ubuntu / Debian / Fedora / any systemd Linux VM.
 
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -39,13 +39,13 @@ while [[ $# -gt 0 ]]; do
       ;;
     -h|--help)
       cat <<'EOF'
-Crafty Neko Portable Installer
+Sanourah Portable Installer
 
 Usage:
   ./install.sh [options]
 
 Options:
-  --dir <path>        Copy & install Crafty Neko into <path> (default: current directory)
+  --dir <path>        Copy & install Sanourah into <path> (default: current directory)
   --port <port>       Panel HTTP port (default: 8080)
   --user              Install as user systemd service (default, no root service needed)
   --system            Install as system-wide systemd service (/etc/systemd/system)
@@ -61,7 +61,7 @@ EOF
   esac
 done
 
-echo "==> Installing Crafty Neko ($MODE mode)..."
+echo "==> Installing Sanourah ($MODE mode)..."
 
 # Ensure base prerequisites if missing
 NEED_PKGS=()
@@ -92,11 +92,15 @@ fi
 
 # Copy files into INSTALL_DIR if installing to a new destination
 if [[ "$INSTALL_DIR" != "$SRC_DIR" ]]; then
-  echo "==> Copying Crafty Neko files to $INSTALL_DIR..."
+  echo "==> Copying Sanourah files to $INSTALL_DIR..."
   mkdir -p "$INSTALL_DIR"
   for item in "$SRC_DIR"/*.py "$SRC_DIR"/*.sh "$SRC_DIR"/*.md; do
     [[ -f "$item" ]] && cp -f "$item" "$INSTALL_DIR/"
   done
+  if [[ -d "$SRC_DIR/games" ]]; then
+    mkdir -p "$INSTALL_DIR/games"
+    cp -rf "$SRC_DIR/games/." "$INSTALL_DIR/games/"
+  fi
   if [[ -d "$SRC_DIR/static" ]]; then
     mkdir -p "$INSTALL_DIR/static"
     cp -rf "$SRC_DIR/static/." "$INSTALL_DIR/static/"
@@ -128,7 +132,7 @@ PY
 # Download bore & playit binaries cleanly for Linux x86_64/aarch64 if missing
 if [[ "$DOWNLOAD_TUNNELS" -eq 1 ]]; then
   python3 - "$INSTALL_DIR/bin" <<'PY'
-import io, json, os, platform, stat, sys, tarfile, urllib.request
+import io, json, os, platform, sys, tarfile, urllib.request
 from pathlib import Path
 
 bin_dir = Path(sys.argv[1])
@@ -138,7 +142,7 @@ is_arm = arch in ("aarch64", "arm64")
 
 def dl(url: str, dest: Path):
     print(f"    Downloading {dest.name}...")
-    req = urllib.request.Request(url, headers={"User-Agent": "CraftyNeko-Installer/0.99"})
+    req = urllib.request.Request(url, headers={"User-Agent": "CraftyNeko-Installer/1.09"})
     with urllib.request.urlopen(req, timeout=60) as r:
         data = r.read()
     tmp = dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
@@ -150,16 +154,16 @@ if not (bin_dir / "bore").is_file():
     try:
         rel = json.loads(urllib.request.urlopen(urllib.request.Request(
             "https://api.github.com/repos/ekzhang/bore/releases/latest",
-            headers={"User-Agent": "CraftyNeko-Installer/0.99"},
+            headers={"User-Agent": "Sanourah-Installer/1.09"},
         ), timeout=15).read().decode())
         needle = "aarch64-unknown-linux-musl.tar.gz" if is_arm else "x86_64-unknown-linux-musl.tar.gz"
         asset = next((a for a in rel.get("assets", []) if needle in a["name"]), None)
         if asset:
             raw = urllib.request.urlopen(urllib.request.Request(
-                asset["browser_download_url"], headers={"User-Agent": "CraftyNeko-Installer/0.99"}
+                asset["browser_download_url"], headers={"User-Agent": "CraftyNeko-Installer/1.09"}
             ), timeout=60).read()
             with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tf:
-                m = next((x for x in tf.getmembers() if x.name.endswith("/bore") or x.name == "bore"), None)
+                m = next((x for x in tf.getmembers() if x.isfile() and (x.name.endswith("/bore") or x.name == "bore")), None)
                 if m:
                     bore_dest = bin_dir / "bore"
                     bore_tmp = bin_dir / f".bore.{os.getpid()}.tmp"
@@ -174,7 +178,7 @@ if not ((bin_dir / "playitd").is_file() and (bin_dir / "playit").is_file()):
     try:
         rel = json.loads(urllib.request.urlopen(urllib.request.Request(
             "https://api.github.com/repos/playit-cloud/playit-agent/releases/latest",
-            headers={"User-Agent": "CraftyNeko-Installer/0.99"},
+            headers={"User-Agent": "Sanourah-Installer/1.09"},
         ), timeout=15).read().decode())
         arch_tag = "linux-aarch64" if is_arm else "linux-amd64"
         for a in rel.get("assets", []):
@@ -206,13 +210,14 @@ if [[ "$MODE" == "system" ]]; then
   echo "==> Configuring system-wide systemd service (/etc/systemd/system/crafty-neko.service)..."
   RUN_USER="${SUDO_USER:-$USER}"
   UNIT_CONTENT="[Unit]
-Description=Crafty Neko Minecraft Server Manager
+Description=Sanourah Game Server Manager
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
 User=$RUN_USER
+UMask=0027
 WorkingDirectory=$INSTALL_DIR
 ExecStart=$PYTHON_BIN $INSTALL_DIR/app.py
 Restart=on-failure
@@ -221,7 +226,8 @@ TimeoutStopSec=30
 OOMPolicy=continue
 
 [Install]
-WantedBy=multi-user.target"
+WantedBy=multi-user.target
+Alias=sanourah.service"
 
   if [[ $EUID -eq 0 ]]; then
     if [[ "$RUN_USER" != "root" ]]; then
@@ -230,12 +236,14 @@ WantedBy=multi-user.target"
     printf "%s\n" "$UNIT_CONTENT" > /etc/systemd/system/crafty-neko.service
     ln -sf "$INSTALL_DIR/bin/mc" /usr/local/bin/mc
     ln -sf "$INSTALL_DIR/bin/mc" /usr/local/bin/crafty-neko
+    ln -sf "$INSTALL_DIR/bin/mc" /usr/local/bin/sanourah
     systemctl daemon-reload
     systemctl enable --now crafty-neko.service
   else
     printf "%s\n" "$UNIT_CONTENT" | sudo tee /etc/systemd/system/crafty-neko.service >/dev/null
     sudo ln -sf "$INSTALL_DIR/bin/mc" /usr/local/bin/mc
     sudo ln -sf "$INSTALL_DIR/bin/mc" /usr/local/bin/crafty-neko
+    sudo ln -sf "$INSTALL_DIR/bin/mc" /usr/local/bin/sanourah
     sudo systemctl daemon-reload
     sudo systemctl enable --now crafty-neko.service
   fi
@@ -244,15 +252,17 @@ else
   mkdir -p "$HOME/.config/systemd/user" "$HOME/.local/bin"
   ln -sf "$INSTALL_DIR/bin/mc" "$HOME/.local/bin/mc"
   ln -sf "$INSTALL_DIR/bin/mc" "$HOME/.local/bin/crafty-neko"
+  ln -sf "$INSTALL_DIR/bin/mc" "$HOME/.local/bin/sanourah"
   "$INSTALL_DIR/bin/mc" completion install >/dev/null 2>&1 || true
 
   cat > "$HOME/.config/systemd/user/crafty-neko.service" <<EOF
 [Unit]
-Description=Crafty Neko Minecraft Server Manager
+Description=Sanourah Game Server Manager
 After=network-online.target
 
 [Service]
 Type=simple
+UMask=0027
 WorkingDirectory=$INSTALL_DIR
 ExecStart=$PYTHON_BIN $INSTALL_DIR/app.py
 Restart=on-failure
@@ -262,6 +272,7 @@ OOMPolicy=continue
 
 [Install]
 WantedBy=default.target
+Alias=sanourah.service
 EOF
 
   if command -v systemctl >/dev/null 2>&1; then
@@ -277,8 +288,8 @@ LAN_IP="$(python3 -c 'import tunnel_mgr; print(tunnel_mgr.get_lan_ip())')"
 
 echo ""
 echo "========================================"
-echo " Crafty Neko installed at: $INSTALL_DIR"
+echo " Sanourah installed at: $INSTALL_DIR"
 echo " Local URL : http://127.0.0.1:$ACTUAL_PORT"
 echo " LAN URL   : http://$LAN_IP:$ACTUAL_PORT"
-echo " CLI Tool  : crafty-neko help   (or: mc list)"
+echo " CLI Tool  : sanourah help   (or: crafty-neko help)"
 echo "========================================"

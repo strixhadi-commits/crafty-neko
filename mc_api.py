@@ -16,8 +16,9 @@ import urllib.request
 from typing import Any
 
 import runtime_mgr
+import version
 
-USER_AGENT = "CraftyNeko/0.99 (+https://localhost)"
+USER_AGENT = version.USER_AGENT
 CACHE_TTL_SECONDS = 600
 CURSEFORGE_API_BASE = "https://api.curseforge.com/v1"
 CURSEFORGE_MC_GAME_ID = 432
@@ -180,6 +181,40 @@ def ping_mc_server(host: str = "127.0.0.1", port: int = 25565, timeout: float = 
         return None
 
 
+_RAKNET_MAGIC = bytes.fromhex("00ffff00fefefefefdfdfdfd12345678")
+
+
+def ping_bedrock_server(
+    host: str = "127.0.0.1", port: int = 19132, timeout: float = 0.8
+) -> dict[str, Any] | None:
+    """Query a Minecraft Bedrock server via UDP RakNet Unconnected Ping."""
+    try:
+        t0 = time.monotonic()
+        ping_pkt = b"\x01" + struct.pack(">Q", int(time.time() * 1000)) + _RAKNET_MAGIC + (b"\x00" * 8)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(timeout)
+            sock.sendto(ping_pkt, (host, int(port)))
+            data, _ = sock.recvfrom(2048)
+        latency_ms = round((time.monotonic() - t0) * 1000.0, 1)
+        if len(data) < 35 or data[0] != 0x1C:
+            return None
+        str_len = struct.unpack(">H", data[33:35])[0]
+        raw_info = data[35 : 35 + str_len].decode("utf-8", errors="replace")
+        parts = raw_info.split(";")
+        if len(parts) < 6 or parts[0] not in ("MCPE", "MCEE"):
+            return None
+        return {
+            "online": int(parts[4] or 0),
+            "max": int(parts[5] or 0),
+            "sample": [],
+            "version": parts[3] if len(parts) > 3 else "",
+            "motd": parts[1] if len(parts) > 1 else "",
+            "latency_ms": latency_ms,
+        }
+    except Exception:
+        return None
+
+
 def _get_mojang_manifest() -> dict[str, Any]:
     return _fetch_json("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json")
 
@@ -206,7 +241,7 @@ def _fallback_java_major(mc_version: str) -> int:
 
 
 def get_required_java_major(mc_version: str, software: str = "") -> int:
-    """Resolve the required Java major version for a Minecraft/game release (cached)."""
+    """Resolve the required Java major version for a Minecraft release (cached)."""
     sw = (software or "").strip().lower()
     if sw in ("bedrock", "palworld"):
         return 0
@@ -283,6 +318,31 @@ def _get_forge_promos() -> dict[str, str]:
     return data.get("promos", {})
 
 
+def _get_bedrock_links() -> dict[str, str]:
+    data = _fetch_json(
+        "https://net-secondary.web.minecraft-services.net/api/v1.0/download/links",
+        headers={
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+            "Accept": "application/json",
+        },
+    )
+    want_rel = "serverBedrockWindows" if os.name == "nt" else "serverBedrockLinux"
+    want_pre = "serverBedrockPreviewWindows" if os.name == "nt" else "serverBedrockPreviewLinux"
+    out: dict[str, str] = {}
+    for item in (data.get("result") or {}).get("links") or []:
+        dt = item.get("downloadType")
+        url = item.get("downloadUrl") or ""
+        if dt == want_rel and url:
+            out["release_url"] = url
+            m = re.search(r"bedrock-server-([0-9.]+)\.zip", url)
+            out["release_ver"] = m.group(1) if m else "latest"
+        elif dt == want_pre and url:
+            out["preview_url"] = url
+            m = re.search(r"bedrock-server-([0-9.]+)\.zip", url)
+            out["preview_ver"] = f"{m.group(1)}-preview" if m else "preview"
+    return out
+
+
 def list_versions(software: str) -> list[str]:
     """Return up to 40 stable Minecraft versions for the given software."""
     sw = software.lower().strip()
@@ -351,6 +411,31 @@ def list_versions(software: str) -> list[str]:
             for v in manifest.get("versions", [])
             if v.get("type") == "release" and v["id"] in available
         ][:40]
+
+    if sw == "velocity":
+        data = _fetch_json("https://fill.papermc.io/v3/projects/velocity")
+        versions_dict = data.get("versions", {})
+        result: list[str] = []
+        seen: set[str] = set()
+        if isinstance(versions_dict, dict):
+            for grp in versions_dict.values():
+                if isinstance(grp, list):
+                    for v in grp:
+                        if isinstance(v, str) and v not in seen:
+                            seen.add(v)
+                            result.append(v)
+        elif isinstance(versions_dict, list):
+            result = [str(v) for v in versions_dict]
+        return result[:40]
+
+    if sw == "bedrock":
+        links = _get_bedrock_links()
+        vers: list[str] = []
+        if links.get("release_ver"):
+            vers.append(links["release_ver"])
+        if links.get("preview_ver"):
+            vers.append(links["preview_ver"])
+        return vers or ["latest"]
 
     if sw == "palworld":
         return ["latest"]
@@ -487,6 +572,37 @@ def resolve_server_download(software: str, mc_version: str) -> tuple[str, int]:
     if sw == "forge":
         url, _, jv = resolve_forge_installer(mc_version)
         return url, jv
+
+    if sw == "velocity":
+        encoded_ver = urllib.parse.quote(mc_version, safe="")
+        builds = _fetch_json(
+            f"https://fill.papermc.io/v3/projects/velocity/versions/{encoded_ver}/builds"
+        )
+        if not isinstance(builds, list) or not builds:
+            raise ValueError(f"No Velocity builds found for version {mc_version}.")
+        stable = [
+            b
+            for b in builds
+            if b.get("channel") == "STABLE"
+            and b.get("downloads", {}).get("server:default", {}).get("url")
+        ]
+        candidates = stable or [
+            b
+            for b in builds
+            if b.get("downloads", {}).get("server:default", {}).get("url")
+        ]
+        if not candidates:
+            raise RuntimeError(f"Velocity {mc_version} has no downloadable JAR.")
+        best = max(candidates, key=lambda b: int(b.get("id", 0)))
+        return best["downloads"]["server:default"]["url"], 21
+
+    if sw == "bedrock":
+        links = _get_bedrock_links()
+        is_preview = "preview" in (mc_version or "").lower()
+        url = (links.get("preview_url") if is_preview else links.get("release_url")) or links.get("release_url")
+        if not url:
+            raise RuntimeError("Official Bedrock server download URL not found.")
+        return url, 0
 
     raise ValueError(f"Unsupported server software: {software}")
 
@@ -664,41 +780,6 @@ def get_modrinth_project_versions(
     return out
 
 
-def search_modrinth(
-    query: str,
-    software: str,
-    mc_version: str,
-    limit: int = 20,
-    offset: int = 0,
-    sort: str = "downloads",
-    category: str = "",
-    environment: str = "",
-) -> list[dict[str, Any]]:
-    """Search Modrinth scoped to a server's software & version."""
-    sw = software.lower().strip()
-    if sw in ("fabric", "neoforge", "forge"):
-        ptype = "mod"
-        loaders = [sw]
-    elif sw in ("paper", "purpur"):
-        ptype = "plugin"
-        loaders = ["purpur", "paper", "spigot", "bukkit"] if sw == "purpur" else ["paper", "spigot", "bukkit"]
-    else:
-        return []
-    cats = [category] if category.strip() else []
-    res = search_modrinth_catalog(
-        query=query,
-        project_type=ptype,
-        mc_version=mc_version,
-        loaders=loaders,
-        categories=cats,
-        environment=environment,
-        sort=sort,
-        limit=limit,
-        offset=offset,
-    )
-    return res["hits"]
-
-
 def get_modrinth_download_with_deps(
     project_id: str,
     software: str,
@@ -718,6 +799,8 @@ def get_modrinth_download_with_deps(
         loaders = [sw]
     elif sw in ("paper", "purpur"):
         loaders = ["purpur", "paper", "spigot", "bukkit"] if sw == "purpur" else ["paper", "spigot", "bukkit"]
+    elif sw == "velocity":
+        loaders = ["velocity"]
 
     if version_id:
         versions = get_modrinth_project_versions(project_id)
@@ -726,7 +809,9 @@ def get_modrinth_download_with_deps(
             raise ValueError("Selected Modrinth version not found.")
     else:
         versions = get_modrinth_project_versions(
-            project_id, loaders=loaders, mc_version="" if ptype in ("resourcepack", "shader") else mc_version
+            project_id,
+            loaders=loaders,
+            mc_version="" if (ptype in ("resourcepack", "shader") or sw == "velocity") else mc_version,
         )
         if not versions and loaders:
             versions = get_modrinth_project_versions(project_id, loaders=loaders)
@@ -740,20 +825,6 @@ def get_modrinth_download_with_deps(
         if d.get("dependency_type") == "required" and d.get("project_id")
     ]
     return chosen["url"], chosen["filename"], chosen["size"], req_deps
-
-
-def get_modrinth_download(
-    project_id: str,
-    software: str,
-    mc_version: str,
-    version_id: str = "",
-    project_type: str = "",
-) -> tuple[str, str, int]:
-    """Return (download_url, filename, size_bytes) for Modrinth project download."""
-    url, fn, sz, _ = get_modrinth_download_with_deps(
-        project_id, software, mc_version, version_id=version_id, project_type=project_type
-    )
-    return url, fn, sz
 
 
 def check_modrinth_hash_updates(
@@ -772,6 +843,8 @@ def check_modrinth_hash_updates(
         loaders = ["purpur", "paper", "spigot", "bukkit"]
     elif sw == "paper":
         loaders = ["paper", "spigot", "bukkit"]
+    elif sw == "velocity":
+        loaders = ["velocity"]
     else:
         loaders = ["fabric", "neoforge", "forge"]
 
@@ -782,7 +855,9 @@ def check_modrinth_hash_updates(
             "hashes": batch,
             "algorithm": "sha1",
             "loaders": loaders,
-            "game_versions": [mc_version] if mc_version and mc_version != "custom" else [],
+            "game_versions": (
+                [mc_version] if mc_version and mc_version != "custom" and sw != "velocity" else []
+            ),
         }
         req = urllib.request.Request(
             "https://api.modrinth.com/v2/version_files/update",
@@ -858,27 +933,6 @@ def upload_to_mclogs(content: str) -> dict[str, Any]:
     if not data.get("success") or not data.get("url"):
         raise RuntimeError(data.get("error") or "mclo.gs did not return a share link.")
     return {"id": data.get("id", ""), "url": data["url"], "raw": data.get("raw", "")}
-
-
-def search_modrinth_modpacks(
-    query: str = "",
-    loader: str = "",
-    mc_version: str = "",
-    limit: int = 20,
-    offset: int = 0,
-    sort: str = "downloads",
-) -> list[dict[str, Any]]:
-    loaders = [loader] if loader.strip() else []
-    res = search_modrinth_catalog(
-        query=query,
-        project_type="modpack",
-        mc_version=mc_version,
-        loaders=loaders,
-        sort=sort,
-        limit=limit,
-        offset=offset,
-    )
-    return res["hits"]
 
 
 def get_modrinth_pack_versions(project_id: str) -> list[dict[str, Any]]:
@@ -1041,30 +1095,6 @@ def search_curseforge_catalog(
     pag = resp.get("pagination") or {}
     total = min(10000, int(pag.get("totalCount", len(results)) or len(results)))
     return {"hits": results, "total_hits": total, "offset": idx, "limit": lim}
-
-
-def search_curseforge(
-    api_key: str,
-    query: str = "",
-    class_id: int = 4471,
-    mc_version: str = "",
-    loader: str = "",
-    category_id: int = 0,
-    sort_field: int = 2,
-    limit: int = 20,
-    index: int = 0,
-) -> list[dict[str, Any]]:
-    return search_curseforge_catalog(
-        api_key=api_key,
-        query=query,
-        class_id=class_id,
-        mc_version=mc_version,
-        loader=loader,
-        category_id=category_id,
-        sort_field=sort_field,
-        limit=limit,
-        index=index,
-    )["hits"]
 
 
 def get_curseforge_files(
